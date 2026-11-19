@@ -9,7 +9,6 @@ export const NAV_ICON_ROLES = {
   "boot-images": "laptop",
   netboot: "network",
   monitoring: "analytics",
-  advanced: "settings",
   tools: "package",
   logs: "terminal",
 } as const;

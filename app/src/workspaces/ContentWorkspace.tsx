@@ -378,7 +378,7 @@ export function ContentWorkspace({
         setLinuxNetboot(data ?? null);
         lastPayloads.linuxNetboot = data ?? undefined;
         if (data?.queued) {
-          toast.info("Linux installers", `${data.fileName ?? "ISO"} is downloading - progress shows under Transfers below. The menu entry appears when it lands.`);
+          toast.info("Linux installers", `${data.fileName ?? "ISO"} is downloading - progress shows under On this machine. The menu entry appears when it lands.`);
           void refreshDownloads();
         } else {
           toast.success(
@@ -1678,11 +1678,14 @@ export function ContentWorkspace({
 
         <div className="flex flex-col gap-4 p-4 flex-1 min-h-0 overflow-auto">
           {tab === "images" && (
-            <section className="flex flex-col gap-2 flex-1 min-h-0">
-              <div className="flex flex-col gap-1">
+            /* Three blocks, each saying what it is (Craig, 2026-11-19: "Theres 3 panels.
+               Whats the difference? Does clicking Check for updates, update all?"):
+               what is on this machine, what Microsoft offers, what Linux offers. */
+            <section className="flex max-w-[64rem] flex-col gap-3">
+              <div className="netboot-block order-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="mono text-[10px] font-medium uppercase tracking-wider" style={{ color: "var(--text3)" }}>
-                    Windows evaluation media ({evalIso?.entries?.length ?? 0})
+                    Windows - available from Microsoft ({evalIso?.entries?.length ?? 0})
                   </h3>
                   <span className="text-[10px]" style={{ color: "var(--text3)" }}>
                     {evalIsoStatusText}
@@ -1703,9 +1706,10 @@ export function ContentWorkspace({
                       type="button"
                       className="btn py-0.5 text-[10px]"
                       disabled={evalIsoBusy || (evalIso?.refreshing ?? false)}
+                      title="Re-reads Microsoft's Evaluation Center for the current ISOs and links. Downloads nothing - use Download on a row, or Download all."
                       onClick={() => void refreshEvalIso()}
                     >
-                      {evalIsoBusy || evalIso?.refreshing ? "Checking..." : "Check for updates"}
+                      {evalIsoBusy || evalIso?.refreshing ? "Refreshing list..." : "Refresh list"}
                     </button>
                   </span>
                 </div>
@@ -1715,18 +1719,28 @@ export function ContentWorkspace({
                   <p className="text-[11px]" style={{ color: "var(--text2)" }}>
                     {evalIso?.cached
                       ? "Microsoft is not offering evaluation downloads right now."
-                      : "Not checked yet - use Check for updates to list current Microsoft evaluation ISOs."}
+                      : "Not listed yet - Refresh list asks Microsoft which evaluation ISOs it offers."}
                   </p>
                 )}
               </div>
+              <div className="netboot-block order-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="mono text-[10px] font-medium uppercase tracking-wider" style={{ color: "var(--text3)" }}>
-                  ISO library ({storeIsos.length})
+                  On this machine ({storeIsos.length})
                 </h3>
                 <span className="text-[10px]" style={{ color: "var(--text3)" }}>
-                  served by Netboot - mounted, never extracted
+                  the ISO library Netboot Services serves - mounted, never extracted
                 </span>
                 <span className="ml-auto flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="btn py-0.5 text-[10px]"
+                    disabled={adding}
+                    title="A magnet link, a torrent, or a direct HTTP(S) URL"
+                    onClick={() => setAddOpen(true)}
+                  >
+                    Add download...
+                  </button>
                   <button
                     type="button"
                     className="btn py-0.5 text-[10px]"
@@ -1755,19 +1769,28 @@ export function ContentWorkspace({
               {isoRows.length === 0 ? (
                 <p className="text-[11px]" style={{ color: "var(--text2)" }}>
                   {storeIsos.length === 0
-                    ? "No ISOs yet - download evaluation media above, or Import ISO... for media you already have."
+                    ? "No ISOs yet - download one below, Import ISO... for media you already have, or Add download... for a link."
                     : "No ISO matches that filter."}
                 </p>
               ) : (
                 <DataTable columns={isoColumns} rows={isoRows} rowKey={(r) => r.fileName} />
               )}
-              <div className="mt-2">
+              {imageTransfers.length > 0 && (
+                <div className="mt-1">
+                  <h3 className="mono text-[10px] font-medium uppercase tracking-wider mb-2" style={{ color: "var(--text3)" }}>
+                    Downloading ({imageTransfers.length})
+                  </h3>
+                  <DataTable columns={transferColumns} rows={imageTransfers} rowKey={(r) => r.gid} />
+                </div>
+              )}
+              </div>
+              <div className="netboot-block order-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="mono text-[10px] font-medium uppercase tracking-wider" style={{ color: "var(--text3)" }}>
-                    Linux installers ({(linuxNetboot?.entries ?? []).filter((r) => r.ready).length}/{linuxNetboot?.entries?.length ?? 0})
+                    Linux - available ({(linuxNetboot?.entries ?? []).filter((r) => r.ready).length} of {linuxNetboot?.entries?.length ?? 0} ready)
                   </h3>
                   <span className="text-[10px]" style={{ color: "var(--text3)" }}>
-                    Debian: kernel and initrd from {linuxNetboot?.mirror ?? "the Debian mirror"}, no ISO. Ubuntu: the live-server ISO, downloaded into the library. Packages install straight from each distro&apos;s archive
+                    Debian boots from {linuxNetboot?.mirror ?? "the Debian mirror"} with no ISO; Ubuntu downloads its server ISO into the library
                   </span>
                 </div>
                 {(linuxNetboot?.entries?.length ?? 0) > 0 ? (
@@ -1779,19 +1802,11 @@ export function ContentWorkspace({
                 )}
               </div>
               {oemRows.length > 0 && (
-                <div className="mt-2">
+                <div className="netboot-block order-4">
                   <h3 className="mono mb-2 text-[10px] font-medium uppercase tracking-wider" style={{ color: "var(--text3)" }}>
                     OEM OS ({oemRows.length})
                   </h3>
                   <DataTable columns={oemColumns} rows={oemRows} rowKey={(r) => r.id} />
-                </div>
-              )}
-              {imageTransfers.length > 0 && (
-                <div className="mt-2">
-                  <h3 className="mono mb-2 text-[10px] font-medium uppercase tracking-wider" style={{ color: "var(--text3)" }}>
-                    Transfers ({imageTransfers.length})
-                  </h3>
-                  <DataTable columns={transferColumns} rows={imageTransfers} rowKey={(r) => r.gid} />
                 </div>
               )}
             </section>

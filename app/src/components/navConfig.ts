@@ -39,15 +39,9 @@ export const NAV_TREE: NavNode[] = [
       { id: "out-of-box-drivers", label: "Out-of-Box Drivers", icon: "out-of-box-drivers" },
       { id: "task-sequences", label: "Task Sequences", icon: "task-sequences" },
       { id: "monitoring", label: "Monitoring", icon: "monitoring", servicesRequired: true },
-      {
-        id: "advanced",
-        label: "Advanced Configuration",
-        icon: "advanced",
-        children: [
-          { id: "tools", label: "Tools", icon: "tools" },
-          { id: "logs", label: "Sidecar Log", icon: "logs" },
-        ],
-      },
+      // Flat (Craig, 2026-11-19): no Advanced Configuration folder for two nodes.
+      { id: "tools", label: "Tools", icon: "tools" },
+      { id: "logs", label: "Sidecar Log", icon: "logs" },
     ],
   },
 ];
