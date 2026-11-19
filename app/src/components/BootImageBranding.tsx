@@ -3,7 +3,7 @@
  * that boot image in Boot Images (Craig, 2026-11-19: "Branding should be under (with)
  * its Boot image, not up top"). With no wimName it edits the set every boot image
  * inherits from. A boot image's row it has not set itself reads "inherited";
- * "Use all-images" drops its own value again.
+ * "Use default" drops its own value again.
  */
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -19,7 +19,7 @@ function InheritedTag() {
     <span
       className="badge"
       style={{ color: "var(--text3)", borderColor: "var(--border)" }}
-      title="Not set for this boot image - follows All boot images"
+      title="Not set for this boot image - follows Default branding"
     >
       inherited
     </span>
@@ -86,7 +86,7 @@ export function BootImageBranding({ wimName }: { wimName?: string }) {
       <span className="flex items-center gap-2">
         <input
           className="input-box h-[26px] min-w-0 flex-1 text-[12px]"
-          placeholder={perWim ? "Blank follows All boot images" : "Blank uses the product name"}
+          placeholder={perWim ? "Blank follows Default branding" : "Blank uses the product name"}
           value={title}
           maxLength={60}
           spellCheck={false}
@@ -123,7 +123,7 @@ export function BootImageBranding({ wimName }: { wimName?: string }) {
         {perWim && !own?.colors ? <InheritedTag /> : null}
         {(perWim ? own?.colors : hasColours) ? (
           <button className="btn ml-auto py-0.5 text-[10px]" type="button" onClick={() => void call("SetPxeBootDeployUiColors", { accent: "", panel: "" })}>
-            {perWim ? "Use all-images" : "Built-in"}
+            {perWim ? "Use default" : "Built-in"}
           </button>
         ) : null}
       </span>
@@ -149,11 +149,11 @@ export function BootImageBranding({ wimName }: { wimName?: string }) {
               void call(
                 "ClearPxeBootBrandingImage",
                 {},
-                perWim ? "Background follows All boot images again." : "Background reset to the default picture.",
+                perWim ? "Background follows Default branding again." : "Background reset to the default picture.",
               )
             }
           >
-            {perWim ? "Use all-images" : "Default"}
+            {perWim ? "Use default" : "Default picture"}
           </button>
         ) : null}
       </span>

@@ -2260,10 +2260,13 @@ export function PxeWorkspace({
                         >
                           <option value="">Local machine admin (local-machine/admin)</option>
                           {vaultSecrets
-                          .filter((v) => (v.userName ?? "").trim() !== "")
+                          // Credential entries only. Most carry no userName in their metadata
+                          // (written by sibling apps), so that cannot be the test.
+                          .filter((v) => v.type === "PSCredential")
                           .map((v) => (
                             <option key={v.name} value={`vault:${v.name}`}>
-                              {v.label || v.name} | {v.userName}
+                              {v.label && v.label !== v.name ? `${v.label} (${v.name})` : v.name}
+                              {v.userName ? ` | ${v.userName}` : ""}
                             </option>
                           ))}
                         {tftpAdminCreds.startsWith("vault:") && !vaultSecrets.some((v) => `vault:${v.name}` === tftpAdminCreds) ? (
@@ -2436,10 +2439,13 @@ export function PxeWorkspace({
                       >
                         <option value="throwaway">Generated account (recommended)</option>
                         {vaultSecrets
-                          .filter((v) => (v.userName ?? "").trim() !== "")
+                          // Credential entries only. Most carry no userName in their metadata
+                          // (written by sibling apps), so that cannot be the test.
+                          .filter((v) => v.type === "PSCredential")
                           .map((v) => (
                             <option key={v.name} value={`vault:${v.name}`}>
-                              {v.label || v.name} | {v.userName}
+                              {v.label && v.label !== v.name ? `${v.label} (${v.name})` : v.name}
+                              {v.userName ? ` | ${v.userName}` : ""}
                             </option>
                           ))}
                         {overlayCreds.startsWith("vault:") && !vaultSecrets.some((v) => `vault:${v.name}` === overlayCreds) ? (
@@ -2819,7 +2825,7 @@ export function PxeWorkspace({
                 <div className="netboot-block">
                   <div className="netboot-service-head">
                     <span className="text-[12.5px] font-medium" style={{ color: "var(--text)" }}>
-                      All boot images
+                      Default branding
                     </span>
                     <span className="netboot-leader" aria-hidden />
                     <span className="text-[10.5px]" style={{ color: "var(--text3)" }}>
