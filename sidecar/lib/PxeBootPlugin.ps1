@@ -2249,6 +2249,11 @@ function Get-AppPxeBootLinuxBootInventory {
     foreach ($pair in @(Get-AppPxeBootDebianNetbootPairs)) {
         $rows.Add((ConvertTo-AppPxeBootDebianNetbootInventoryRow -Pair $pair)) | Out-Null
     }
+    if (Test-AppSidecarCommand Get-AppPxeBootAlpineNetbootPairs) {
+        foreach ($pair in @(Get-AppPxeBootAlpineNetbootPairs)) {
+            $rows.Add((ConvertTo-AppPxeBootAlpineInventoryRow -Pair $pair)) | Out-Null
+        }
+    }
     return @($rows | Sort-Object { [string]$_.isoFileName })
 }
 
@@ -2417,10 +2422,12 @@ function Get-AppPxeBootLinuxTaskSequenceChoices {
         $rec = ConvertTo-AppPxeBootTaskSequenceRecord -Item $seq
         if ($null -eq $rec -or -not [bool]$rec.enabled) { continue }
         $platform = [string]$rec.platform
-        if ($platform -notin @('debian', 'ubuntu')) { continue }
+        if ($platform -notin @('debian', 'ubuntu', 'alpine')) { continue }
         $id = [string]$rec.id
-        # What publish wrote: a preseed file, or an autoinstall seed directory.
-        if ($platform -eq 'ubuntu') {
+        # What publish wrote: a preseed file, an autoinstall seed directory, an apkovl.
+        if ($platform -eq 'alpine') {
+            if (-not (Test-Path -LiteralPath (Join-Path $dir "alpine/$id.apkovl.tar.gz") -PathType Leaf)) { continue }
+        } elseif ($platform -eq 'ubuntu') {
             if (-not (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path $dir 'autoinstall') $id) 'user-data') -PathType Leaf)) { continue }
         } elseif (-not (Test-Path -LiteralPath (Join-Path $dir "$id.cfg") -PathType Leaf)) { continue }
         # installer: the panel's "Linux installer" binding, debian-<codename>-<arch>, or ''
@@ -2433,7 +2440,7 @@ function Get-AppPxeBootLinuxTaskSequenceChoices {
                 name       = [string]$rec.name
                 platform   = $platform
                 # Debian: the preseed URL. Ubuntu: the NoCloud seed DIRECTORY (trailing slash).
-                cfgHttpRel = if ($platform -eq 'ubuntu') { "TaskSequences/autoinstall/$id/" } else { "TaskSequences/$id.cfg" }
+                cfgHttpRel = if ($platform -eq 'ubuntu') { "TaskSequences/autoinstall/$id/" } elseif ($platform -eq 'alpine') { "TaskSequences/alpine/$id.apkovl.tar.gz" } else { "TaskSequences/$id.cfg" }
                 isDefault  = ($default -and ($id -eq $default))
                 installer  = $installer
             }) | Out-Null
@@ -2546,7 +2553,7 @@ function Get-AppPxeBootLinuxMenuHandlerLines {
                 ($seqPlatform -eq $entryPlatform) -and (-not [string]$_.installer -or ([string]$_.installer -eq $entryKey))
             })
         # Install-capable: a Debian entry with its netboot initrd, or an Ubuntu casper entry.
-        $useSubmenu = (([string]$entry.installMode) -in @('netboot', 'casper')) -and ($seqsFor.Count -gt 0)
+        $useSubmenu = (([string]$entry.installMode) -in @('netboot', 'casper', 'alpine')) -and ($seqsFor.Count -gt 0)
         if (-not $useSubmenu) {
             [void]$lines.Add(":$entryId")
             if ($note) { [void]$lines.Add("echo $note") }
@@ -2578,7 +2585,9 @@ function Get-AppPxeBootLinuxMenuHandlerLines {
             $itemId = Get-AppPxeBootLinuxSequenceMenuItemId -EntryId $entryId -SequenceId ([string]$seq.id)
             $seqName = [string]$seq.name
             $seeded = @{} + $entry
-            $seeded.kernelArgs = if ($entryPlatform -eq 'ubuntu') {
+            $seeded.kernelArgs = if ($entryPlatform -eq 'alpine') {
+                Add-AppPxeBootAlpineApkovlKernelArgs -KernelArgs ([string]$entry.kernelArgs) -OverlayHttpRel ([string]$seq.cfgHttpRel)
+            } elseif ($entryPlatform -eq 'ubuntu') {
                 Add-AppPxeBootUbuntuAutoinstallKernelArgs -KernelArgs ([string]$entry.kernelArgs) -SeedHttpRel ([string]$seq.cfgHttpRel)
             } else {
                 Add-AppPxeBootDebianPreseedKernelArgs -KernelArgs ([string]$entry.kernelArgs) -PreseedHttpRel ([string]$seq.cfgHttpRel)
@@ -9493,6 +9502,10 @@ $script:AppPxeBootDebianNetbootCatalog = @(
        index = 'https://releases.ubuntu.com/24.04/'; isoPattern = 'ubuntu-24\.04(\.\d+)?-live-server-amd64\.iso' }
     @{ platform = 'ubuntu'; kind = 'iso'; codename = 'jammy'; arch = 'amd64'; label = 'Ubuntu 22.04 LTS Server';
        index = 'https://releases.ubuntu.com/22.04/'; isoPattern = 'ubuntu-22\.04(\.\d+)?-live-server-amd64\.iso' }
+    # kind 'alpine': kernel + initramfs + modloop of the newest stable release, fetched in
+    # a background job (lib/PxeBootAlpine.ps1). codename 'stable': the release moves.
+    @{ platform = 'alpine'; kind = 'alpine'; codename = 'stable'; arch = 'amd64'; label = 'Alpine Linux (latest stable)' }
+    @{ platform = 'alpine'; kind = 'alpine'; codename = 'stable'; arch = 'arm64'; label = 'Alpine Linux (latest stable)' }
 )
 
 function Get-AppPxeBootLinuxCatalogRow {
@@ -9555,6 +9568,10 @@ function Add-AppPxeBootLinuxInstaller {
     param([Parameter(Mandatory)][string]$Id)
     $row = Get-AppPxeBootLinuxCatalogRow -Id $Id
     if (-not $row) { throw "PXE boot: '$Id' is not a Linux installer this app offers." }
+    if ([string]$row.kind -eq 'alpine') {
+        $job = Start-AppPxeBootAlpineNetbootFetch -Arch ([string]$row.arch)
+        return @{ updated = $false; queued = $true; fileName = ''; job = [string]$job.job; alreadyRunning = [bool]$job.alreadyRunning }
+    }
     if ([string]$row.kind -eq 'iso') {
         $have = Get-AppPxeBootLinuxCatalogIsoInLibrary -Row $row
         if ($have) { return @{ updated = $false; queued = $false; fileName = $have.Name } }
@@ -9569,6 +9586,7 @@ function Remove-AppPxeBootLinuxInstaller {
     param([Parameter(Mandatory)][string]$Id)
     $row = Get-AppPxeBootLinuxCatalogRow -Id $Id
     if (-not $row) { throw "PXE boot: '$Id' is not a Linux installer this app offers." }
+    if ([string]$row.kind -eq 'alpine') { return (Remove-AppPxeBootAlpineNetboot -Arch ([string]$row.arch)) }
     if ([string]$row.kind -eq 'iso') {
         $have = Get-AppPxeBootLinuxCatalogIsoInLibrary -Row $row
         if ($have) { Remove-AppPxeBootIso -FileName $have.Name | Out-Null }
@@ -9666,8 +9684,22 @@ function Get-AppPxeBootDebianNetbootCatalogStatus {
             kernelHttpRel = $null
             initrdHttpRel = $null
             isoFileName   = $null
+            fetching      = $false
         }
-        if ($kind -eq 'iso') {
+        if ($kind -eq 'alpine') {
+            if (Test-AppSidecarCommand Read-AppPxeBootAlpineNetboot) {
+                $row.fetching = [bool](Test-AppSidecarJobRunning -Name (Get-AppPxeBootAlpineFetchJobName -Arch $arch))
+                $alp = Read-AppPxeBootAlpineNetboot -Arch $arch
+                if ($alp) {
+                    $row.ready = $true
+                    $row.diVersion = [string]$alp.version
+                    $row.fetchedAt = [string]$alp.fetchedAt
+                    $row.sizeBytes = [long]$alp.sizeBytes
+                    $row.kernelHttpRel = "$([string]$alp.httpRelDir)/vmlinuz-lts"
+                    $row.initrdHttpRel = "$([string]$alp.httpRelDir)/initramfs-lts"
+                }
+            }
+        } elseif ($kind -eq 'iso') {
             $iso = Get-AppPxeBootLinuxCatalogIsoInLibrary -Row $cat
             if ($iso) {
                 $row.ready = $true

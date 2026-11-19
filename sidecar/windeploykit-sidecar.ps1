@@ -67,6 +67,7 @@ $libRoot = Join-Path $script:SidecarRoot 'lib'
 . (Join-Path $libRoot 'ServerEvalConversion.ps1')
 . (Join-Path $libRoot 'TaskSequenceStepLibrary.ps1')
 . (Join-Path $libRoot 'PxeBootTaskSequences.ps1')
+. (Join-Path $libRoot 'PxeBootAlpine.ps1')
 . (Join-Path $libRoot 'PxeBootDriverPullThrough.ps1')
 . (Join-Path $libRoot 'Aria2Plugin.ps1')
 . (Join-Path $libRoot 'Aria2TrackerScrape.ps1')

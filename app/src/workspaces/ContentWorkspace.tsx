@@ -370,14 +370,19 @@ export function ContentWorkspace({
     async (row: PxeBootLinuxNetbootEntry) => {
       setLinuxNetbootBusy(row.id);
       try {
-        toast.info("Linux installers", `Fetching ${row.label} ${row.arch} netboot files from the Debian mirror...`);
-        const data = await sidecar.invoke<PxeBootLinuxNetbootResponse & { updated?: boolean; queued?: boolean; fileName?: string }>(
+        if (row.kind !== "alpine") {
+          toast.info("Linux installers", `Fetching ${row.label} ${row.arch} netboot files from the Debian mirror...`);
+        }
+        const data = await sidecar.invoke<PxeBootLinuxNetbootResponse & { updated?: boolean; queued?: boolean; fileName?: string; job?: string }>(
           "AddPxeBootLinuxNetboot",
           await aria2SidecarParams({ id: row.id, codename: row.codename, arch: row.arch }),
         );
         setLinuxNetboot(data ?? null);
         lastPayloads.linuxNetboot = data ?? undefined;
-        if (data?.queued) {
+        if (data?.job) {
+          // Alpine: ~350 MB in a background job; job-finished below says when it lands.
+          toast.info("Linux installers", `Downloading ${row.label} ${row.arch} (about 350 MB) in the background - it appears on the PXE menu when it lands.`);
+        } else if (data?.queued) {
           toast.info("Linux installers", `${data.fileName ?? "ISO"} is downloading - progress shows under On this machine. The menu entry appears when it lands.`);
           void refreshDownloads();
         } else {
@@ -671,6 +676,21 @@ export function ContentWorkspace({
         void loadTracker();
         return;
       }
+      if (ev.event === "job-finished" && String((ev.data as { job?: string } | undefined)?.job ?? "").startsWith("alpine-netboot-")) {
+        const d = ev.data as { ok?: boolean; error?: string; result?: { version?: string; arch?: string; updated?: boolean } };
+        void loadLinuxNetboot();
+        if (d.ok) {
+          toast.success(
+            "Linux installers",
+            d.result?.updated === false
+              ? `Alpine ${d.result?.version ?? ""} ${d.result?.arch ?? ""} was already current.`
+              : `Alpine ${d.result?.version ?? ""} ${d.result?.arch ?? ""} is on the PXE menu.`,
+          );
+        } else {
+          toast.error("Linux installers", `Alpine download failed - ${d.error ?? "unknown error"}`);
+        }
+        return;
+      }
       if (ev.event === "eval-iso-catalog-refresh") {
         const data = ev.data as { error?: string; entries?: number; automatic?: boolean } | undefined;
         setEvalIsoBusy(false);
@@ -729,7 +749,7 @@ export function ContentWorkspace({
     return () => {
       void unsub.then((fn) => fn());
     };
-  }, [loadConfig, loadEvalIso, loadStoreIsos, loadTracker, refreshDownloads, refreshImageDestination, finishVendorCatalogRefresh]);
+  }, [loadConfig, loadEvalIso, loadLinuxNetboot, loadStoreIsos, loadTracker, refreshDownloads, refreshImageDestination, finishVendorCatalogRefresh]);
 
   useEffect(() => {
     if (!config?.daemonRunning) {
@@ -1245,7 +1265,13 @@ export function ContentWorkspace({
               {r.label} {r.arch}
             </span>
             <span className="text-[10px]" style={{ color: "var(--text3)" }}>
-              {r.kind === "iso"
+              {r.kind === "alpine"
+                ? r.ready
+                  ? `on the PXE menu - Alpine ${r.diVersion || ""}, ${formatBytes(r.sizeBytes)} in the store`
+                  : r.fetching
+                    ? "downloading the kernel, initramfs and modules (about 350 MB)..."
+                    : "not fetched - Add downloads the newest release's netboot files (about 350 MB)"
+                : r.kind === "iso"
                 ? r.ready
                   ? `on the PXE menu - ${r.isoFileName ?? "ISO"} (${formatBytes(r.sizeBytes)}) in the library`
                   : "not fetched - Add downloads the installer ISO (a few GB) into the library"
@@ -1261,7 +1287,7 @@ export function ContentWorkspace({
         label: "State",
         width: 90,
         sortValue: (r) => (r.ready ? 1 : 0),
-        render: (r) => (r.ready ? "Ready" : "-"),
+        render: (r) => (r.ready ? "Ready" : r.fetching ? "Downloading" : "-"),
       },
       {
         key: "actions",
@@ -1272,7 +1298,7 @@ export function ContentWorkspace({
           <button
             type="button"
             className="table-action"
-            disabled={linuxNetbootBusy !== null}
+            disabled={linuxNetbootBusy !== null || Boolean(r.fetching)}
             title={
               r.ready
                 ? r.kind === "iso"
@@ -1280,7 +1306,9 @@ export function ContentWorkspace({
                   : "Remove the netboot files and the menu entry"
                 : r.kind === "iso"
                   ? "Download the current installer ISO into the library (progress shows below); the menu entry appears when it lands"
-                  : "Fetch the current netboot kernel and initrd (about 95 MB) and add the menu entry"
+                  : r.kind === "alpine"
+                    ? "Download the newest Alpine release's netboot kernel, initramfs and modules (about 350 MB) in the background; the menu entry appears when it lands"
+                    : "Fetch the current netboot kernel and initrd (about 95 MB) and add the menu entry"
             }
             onClick={() => void (r.ready ? removeLinuxNetboot(r) : addLinuxNetboot(r))}
           >
@@ -1790,7 +1818,7 @@ export function ContentWorkspace({
                     Linux - available ({(linuxNetboot?.entries ?? []).filter((r) => r.ready).length} of {linuxNetboot?.entries?.length ?? 0} ready)
                   </h3>
                   <span className="text-[10px]" style={{ color: "var(--text3)" }}>
-                    Debian boots from {linuxNetboot?.mirror ?? "the Debian mirror"} with no ISO; Ubuntu downloads its server ISO into the library
+                    Debian and Alpine boot from their mirrors with no ISO; Ubuntu downloads its server ISO into the library
                   </span>
                 </div>
                 {(linuxNetboot?.entries?.length ?? 0) > 0 ? (

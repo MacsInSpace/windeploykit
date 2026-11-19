@@ -669,6 +669,8 @@ function Handle-AddPxeBootLinuxNetboot {
         updated  = [bool]$result.updated
         queued   = [bool]$result.queued
         fileName = [string]$result.fileName
+        # Alpine: the background job's name - its job-finished event says when it lands.
+        job      = if ($result.ContainsKey('job')) { [string]$result.job } else { '' }
         entries  = @(Get-AppPxeBootDebianNetbootCatalogStatus)
         mirror   = (Get-AppPxeBootDebianMirrorBase)
     }

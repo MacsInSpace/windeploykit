@@ -291,6 +291,8 @@ export interface PxeBootLinuxNetbootEntry {
   sizeBytes: number;
   kernelHttpRel?: string | null;
   initrdHttpRel?: string | null;
+  /** kind alpine: its files are downloading in a background job right now. */
+  fetching?: boolean;
 }
 
 export interface PxeBootLinuxNetbootResponse {

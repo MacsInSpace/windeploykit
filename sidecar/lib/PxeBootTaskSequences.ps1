@@ -198,7 +198,7 @@ function ConvertTo-AppPxeBootTaskSequenceRecord {
     # means a d-i preseed. Absent means windows, so every sequence written before
     # this existed keeps working untouched.
     $platform = ([string](Get-AppPxeBootTsProp -Item $Item -Name 'platform')).Trim().ToLowerInvariant()
-    if ($platform -notin @('windows', 'debian', 'ubuntu')) { $platform = 'windows' }
+    if ($platform -notin @('windows', 'debian', 'ubuntu', 'alpine')) { $platform = 'windows' }
     # kind is a Windows role. A preseed has no client/server split, and leaving a
     # stale 'server' on it would show the wrong fields in the panel.
     if ($platform -ne 'windows') { $kind = '' }
@@ -215,7 +215,7 @@ function ConvertTo-AppPxeBootTaskSequenceRecord {
     # Debian: a password typed in the panel arrives as fields.userPassword and is hashed
     # here - only userPasswordCrypted is ever stored or published. A blank one keeps the
     # hash already saved.
-    if ($platform -in @('debian', 'ubuntu') -and $fields.Contains('userPassword')) {
+    if ($platform -in @('debian', 'ubuntu', 'alpine') -and $fields.Contains('userPassword')) {
         $plainPw = [string]$fields['userPassword']
         if (-not [string]::IsNullOrEmpty($plainPw)) {
             $fields['userPasswordCrypted'] = ConvertTo-AppPxeBootTsSha512Crypt -Password $plainPw
@@ -1481,6 +1481,34 @@ function Sync-AppPxeBootTaskSequenceStore {
             }
             continue
         }
+        # Alpine: an apkovl overlay (lib/PxeBootAlpine.ps1) under alpine/. The keep
+        # sentinel <id>.apkovl never matches a flat file in the top directory.
+        if ([string]$rec.platform -eq 'alpine') {
+            $bytes = New-AppPxeBootAlpineApkovl -Sequence $rec
+            if (-not $bytes) { continue }
+            $alpDir = Join-Path $dir 'alpine'
+            if (-not (Test-Path -LiteralPath $alpDir)) { $null = New-Item -Path $alpDir -ItemType Directory -Force }
+            $target = Join-Path $alpDir "$($rec.id).apkovl.tar.gz"
+            $same = $false
+            if (Test-Path -LiteralPath $target -PathType Leaf) {
+                $old = [System.IO.File]::ReadAllBytes($target)
+                $same = ($old.Length -eq $bytes.Length) -and [System.Linq.Enumerable]::SequenceEqual([byte[]]$old, [byte[]]$bytes)
+            }
+            if (-not $same) { [System.IO.File]::WriteAllBytes($target, [byte[]]$bytes) }
+            [void]$keepDirs.Add("alpine:$($rec.id)")
+            [void]$keep.Add("$($rec.id).apkovl")
+            $published++
+            $indexRows += , [ordered]@{
+                id              = [string]$rec.id
+                name            = [string]$rec.name
+                kind            = ''
+                platform        = 'alpine'
+                file            = "alpine/$($rec.id).apkovl.tar.gz"
+                firstBootAction = ''
+                image           = $null
+            }
+            continue
+        }
         # Which answer file this sequence compiles to. Windows wants CRLF for
         # its own consumers; a preseed is read by the Debian installer and LF is
         # not optional there - d-i takes the CR as part of the value and a
@@ -1593,6 +1621,16 @@ function Sync-AppPxeBootTaskSequenceStore {
         }
     }
 
+    # alpine/<id>.apkovl.tar.gz for a removed or disabled Alpine sequence, likewise.
+    $alpRoot = Join-Path $dir 'alpine'
+    if (Test-Path -LiteralPath $alpRoot -PathType Container) {
+        foreach ($existing in @(Get-ChildItem -LiteralPath $alpRoot -File -Filter '*.apkovl.tar.gz' -ErrorAction SilentlyContinue)) {
+            if (-not $keepDirs.Contains("alpine:$($existing.Name -replace '\.apkovl\.tar\.gz$', '')")) {
+                Remove-Item -LiteralPath $existing.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
     # convert-eval.ps1 - the server eval->licensed script the deploy client copies into
     # C:\Windows\Setup\Scripts on a server deploy (it no-ops on a non-evaluation image).
     # Written here, once, so it rides the same Deploy$ share as the sequences.
@@ -1636,7 +1674,7 @@ function Sync-AppPxeBootTaskSequenceStore {
     # pruned rather than preselecting a missing sequence (no marker = None item).
     $marker = Join-Path $dir '_default.txt'
     $default = Get-AppPxeBootTaskSequenceDefaultId
-    $defaultValid = [bool]($default -and ($keep.Contains("$default.xml") -or $keep.Contains("$default.cfg") -or $keep.Contains("$default.autoinstall")))
+    $defaultValid = [bool]($default -and ($keep.Contains("$default.xml") -or $keep.Contains("$default.cfg") -or $keep.Contains("$default.autoinstall") -or $keep.Contains("$default.apkovl")))
     if ($defaultValid) {
         $want = $default + "`r`n"
         $have = if (Test-Path -LiteralPath $marker) { Get-Content -LiteralPath $marker -Raw -ErrorAction SilentlyContinue } else { $null }
@@ -2315,6 +2353,12 @@ function Get-AppPxeBootTaskSequencesPayload {
         if (Test-Path -LiteralPath $aiRoot -PathType Container) {
             foreach ($d in @(Get-ChildItem -LiteralPath $aiRoot -Directory -ErrorAction SilentlyContinue)) {
                 if (Test-Path -LiteralPath (Join-Path $d.FullName 'user-data') -PathType Leaf) { $publishedFiles += "$($d.Name).autoinstall" }
+            }
+        }
+        $alpRoot = Join-Path $dir 'alpine'
+        if (Test-Path -LiteralPath $alpRoot -PathType Container) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $alpRoot -File -Filter '*.apkovl.tar.gz' -ErrorAction SilentlyContinue)) {
+                $publishedFiles += ($f.Name -replace '\.tar\.gz$', '')
             }
         }
     }
