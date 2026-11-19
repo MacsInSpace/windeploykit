@@ -157,6 +157,28 @@ body {
 }
 
 @layer components {
+  /* Netboot: one block per service, label/value rows (Craig, 2026-11-19). */
+  .netboot-block {
+    @apply flex flex-col gap-2 rounded border px-3 py-2.5;
+    border-color: var(--border);
+    background: var(--surface);
+  }
+  .netboot-block-title {
+    @apply font-mono text-[10px] font-medium uppercase tracking-wider;
+    color: var(--text3);
+  }
+  .netboot-fields {
+    @apply grid items-center gap-x-3 gap-y-1.5;
+    grid-template-columns: 7.5rem minmax(0, 1fr);
+  }
+  .netboot-label {
+    @apply text-[11px];
+    color: var(--text2);
+  }
+  .netboot-hint {
+    @apply text-[10.5px] leading-snug;
+    color: var(--text3);
+  }
   .badge {
     @apply inline-flex items-center gap-1 rounded-full px-[8px] py-[3px] font-mono text-[9.5px] font-medium leading-none;
   }

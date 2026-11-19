@@ -23,6 +23,7 @@ import {
 import { revalidate as revalidateQueryKey } from "../lib/queryCache";
 import { useCachedQuery } from "../lib/useCachedQuery";
 import type {
+  Aria2PluginConfig,
   PxeBootHttpAccessResponse,
   ImportPxeBootWimResult,
   ListPxeBootIsoWimsResult,
@@ -59,6 +60,7 @@ import type {
   PxeBootServiceRestartResult,
 } from "../lib/types";
 import { getImageLibraryRoot } from "../lib/imageLibrary";
+import { getConfiguredDownloadBaseDir } from "../lib/downloadPath";
 import { updateDeploymentShare } from "../lib/deploymentShare";
 import { toast } from "../state/toastStore";
 
@@ -533,17 +535,60 @@ const PXE_HOST_FIELD_LABELS: Record<keyof PxeHostFormSnapshot, string> = {
   tftpd64Path: "Tftpd64 path",
 };
 
-function statusBadge(running: boolean, label: string) {
+/** One line of the Netboot Services block: name, what it serves, state, switch. */
+function ServiceRow({
+  label,
+  detail,
+  running,
+  checked,
+  runningText = "running",
+  stoppedText = "stopped",
+  dirty,
+  title,
+  disabled,
+  onToggle,
+}: {
+  label: string;
+  detail: string;
+  running: boolean;
+  /** Switch position when it differs from `running` (SMB: enabled vs shared). */
+  checked?: boolean;
+  runningText?: string;
+  stoppedText?: string;
+  dirty?: boolean;
+  title?: string;
+  disabled?: boolean;
+  onToggle: (on: boolean) => void;
+}) {
   return (
-    <span
-      className="badge"
-      style={{
-        color: running ? "var(--green)" : "var(--text3)",
-        borderColor: running ? "var(--green-dim)" : "var(--border)",
-      }}
+    <label
+      className="flex items-center gap-3 border-t px-1 py-1.5 first:border-t-0"
+      style={{ borderColor: dirty ? "var(--amber)" : "var(--border)" }}
+      title={title}
     >
-      {label}: {running ? "running" : "stopped"}
-    </span>
+      <span className="w-20 shrink-0 text-[12px] font-medium" style={{ color: "var(--text)" }}>
+        {label}
+      </span>
+      <span className="mono min-w-0 flex-1 truncate text-[10px]" style={{ color: "var(--text3)" }}>
+        {detail}
+      </span>
+      <span
+        className="badge shrink-0"
+        style={{
+          color: running ? "var(--green)" : "var(--text3)",
+          borderColor: running ? "var(--green-dim)" : "var(--border)",
+        }}
+      >
+        {running ? runningText : stoppedText}
+      </span>
+      <input
+        type="checkbox"
+        checked={checked ?? running}
+        disabled={disabled}
+        title={`Start or stop ${label}`}
+        onChange={(e) => onToggle(e.target.checked)}
+      />
+    </label>
   );
 }
 
@@ -1804,6 +1849,53 @@ export function PxeWorkspace({
     }
   }, [reloadConfig]);
 
+  // aria2 - the download engine. Starts on demand when a download needs it; shown
+  // here with the other services so it can be seen and stopped (Craig, 2026-11-19).
+  const [aria2, setAria2] = useState<Aria2PluginConfig | null>(null);
+  const [aria2Busy, setAria2Busy] = useState(false);
+  const loadAria2 = useCallback(async () => {
+    try {
+      const downloadDir = await getConfiguredDownloadBaseDir();
+      const imageLibraryRoot = await getImageLibraryRoot();
+      setAria2(
+        await sidecar.invoke<Aria2PluginConfig>("GetAria2PluginConfig", {
+          ...(downloadDir ? { downloadDir } : {}),
+          ...(imageLibraryRoot ? { imageLibraryRoot } : {}),
+        }),
+      );
+    } catch {
+      /* aria2 plug-in off - the row just stays "..." */
+    }
+  }, []);
+  useEffect(() => {
+    if (!show("host")) return;
+    void loadAria2();
+    const id = window.setInterval(() => void loadAria2(), 5000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadAria2]);
+  const toggleAria2 = useCallback(
+    async (on: boolean) => {
+      setAria2Busy(true);
+      try {
+        if (on) {
+          const downloadDir = await getConfiguredDownloadBaseDir();
+          await sidecar.invoke("StartAria2Daemon", downloadDir ? { downloadDir } : {});
+          toast.info(PLUGIN_TITLE, "Download engine (aria2) started.");
+        } else {
+          await sidecar.invoke("StopAria2Daemon");
+          toast.info(PLUGIN_TITLE, "Download engine (aria2) stopped - torrent downloads pause until it starts again.");
+        }
+      } catch (e) {
+        toast.error("aria2", e instanceof Error ? e.message : String(e));
+      } finally {
+        await loadAria2();
+        setAria2Busy(false);
+      }
+    },
+    [loadAria2],
+  );
+
   const toggleHttp = useCallback(
     async (enabled: boolean) => {
       setBusy(true);
@@ -2167,11 +2259,17 @@ export function PxeWorkspace({
             <>
               {show("host") && (
               <section
-                className="rounded-sm border p-3"
-                style={{
-                  borderColor: hasLanIp ? "var(--accent2)" : "var(--amber)",
-                  background: "var(--surface2)",
-                }}
+                className={solo ? (hasLanIp ? "" : "rounded-sm border p-3") : "rounded-sm border p-3"}
+                style={
+                  solo
+                    ? hasLanIp
+                      ? undefined
+                      : { borderColor: "var(--amber)" }
+                    : {
+                        borderColor: hasLanIp ? "var(--accent2)" : "var(--amber)",
+                        background: "var(--surface2)",
+                      }
+                }
               >
                 {!solo && (
                 <button
@@ -2211,9 +2309,6 @@ export function PxeWorkspace({
                 )}
                 {pxeHostExpanded ? (
                   <>
-                <p className="mb-3 mt-2 text-[12px] leading-snug" style={{ color: "var(--text2)" }}>
-                  Add these as DHCP scope options on the site router, then turn on TFTP and HTTP below.
-                </p>
                 {!hasLanIp && (
                   <p className="mb-3 text-[12px] leading-snug" style={{ color: "var(--amber)" }}>
                     {!status
@@ -2222,113 +2317,85 @@ export function PxeWorkspace({
                         : "Waiting for the sidecar to report adapters..."
                       : (status.lanIpHint ??
                         (adapters.length > 0
-                          ? "Select the Ethernet adapter below - the default route is not a usable PXE address."
+                          ? "Pick the HTTP IP binding below - the default route is not a usable PXE address."
                           : "No usable IPv4 - plug in Ethernet and wait for DHCP. PXE needs a real LAN address."))}
                   </p>
                 )}
 
-                <div className="grid gap-3 lg:grid-cols-2">
-                  <div className="flex flex-col gap-2">
-                  <div className="overflow-x-auto rounded border" style={{ borderColor: "var(--border)" }}>
-                    <table className="w-full min-w-0 text-left text-[12px]">
-                      <thead>
-                        <tr className="mono text-[10px] uppercase tracking-wider" style={{ color: "var(--text3)" }}>
-                          <th className="px-2 py-1.5 font-medium">Opt</th>
-                          <th className="px-2 py-1.5 font-medium">Value</th>
-                          <th className="px-2 py-1.5 font-medium w-14" />
-                        </tr>
-                      </thead>
-                      <tbody className="mono text-[11px]">
-                        <tr style={{ borderTop: "1px solid var(--border)" }}>
-                          <td className="px-2 py-1.5 font-medium" style={{ color: "var(--accent2)" }}>
-                            66
-                          </td>
-                          <td className="px-2 py-1.5" style={{ color: hasLanIp ? "var(--purple)" : "var(--amber)" }}>
-                            {bootServerIp}
-                          </td>
-                          <td className="px-2 py-1.5">
-                            <button
-                              type="button"
-                              className="btn py-0.5 text-[10px]"
-                              disabled={!hasLanIp || busy}
-                              onClick={() => void copyFieldValue("Option 66", bootServerIp)}
-                            >
-                              Copy
-                            </button>
-                          </td>
-                        </tr>
-                        <tr style={{ borderTop: "1px solid var(--border)" }}>
-                          <td className="px-2 py-1.5 font-medium" style={{ color: "var(--accent2)" }}>
-                            67
-                          </td>
-                          <td className="px-2 py-1.5" style={{ color: "var(--accent2)" }}>
-                            {tftpBootFiles.length > 0 ? (
-                              <select
-                                className="mono max-w-full text-[11px]"
-                                style={dirtyFieldOutline("tftpBootFile")}
-                                value={bootFileName}
-                                disabled={busy || loading || !!menuRebuildMessage}
-                                onChange={(e) => onTftpBootFileChange(e.target.value)}
-                              >
-                                {tftpBootFiles.map((entry) => (
-                                  <option key={entry.preset ? `preset-${entry.fileName}` : entry.fileName} value={entry.fileName}>
-                                    {entry.displayLabel ?? entry.fileName}
-                                    {!entry.preset && entry.missing ? " (missing)" : ""}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              bootFileName
-                            )}
-                          </td>
-                          <td className="px-2 py-1.5">
-                            <button
-                              type="button"
-                              className="btn py-0.5 text-[10px]"
-                              disabled={busy || !!menuRebuildMessage}
-                              onClick={() => void copyFieldValue("Option 67", bootFileName)}
-                            >
-                              Copy
-                            </button>
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
+                {/* One column (Craig, 2026-11-19): the services and their switches first, then
+                    one block per service holding its own settings and its own errors. */}
+                <div className="flex max-w-[44rem] flex-col gap-3">
+                  <div className="netboot-block">
+                    <h4 className="netboot-block-title">Services</h4>
+                    <div className="flex flex-col">
+                      <ServiceRow label="TFTP" detail={`Port 69 | ${bootFileName}${status?.platform === "macos" && !status?.tftpRunning ? (status?.macOsAdminCredentialCached ? " | admin cached" : status?.localMachineCredentialConfigured ? " | saved in Credentials" : " | admin for port 69") : ""}`}
+                        running={!!status?.tftpRunning} disabled={busy || loading} onToggle={(on) => void toggleTftp(on)} />
+                      <ServiceRow label="HTTP" detail={`Port ${httpPort.trim() || "8080"} | wimboot + WIMs`}
+                        running={!!status?.httpRunning} disabled={busy || loading} onToggle={(on) => void toggleHttp(on)} />
+                      <ServiceRow label="SMB" detail={`${data?.smbShare?.shareName ?? "Deploy$"} | hidden, read-only`}
+                        running={smbActive} checked={smbShareEnabled} runningText="shared" stoppedText="off" dirty={hostFieldDirty("smbShareEnabled")}
+                        title={smbShareTooltip} disabled={busy || loading} onToggle={(on) => onSmbShareEnabledChange(on)} />
+                      <ServiceRow label="Downloads" detail={aria2 ? `aria2 | RPC ${aria2.rpcPort}${aria2.binary?.ready ? "" : " | not installed yet"} | starts on demand` : "aria2 | ..."}
+                        running={!!aria2?.daemonRunning} disabled={aria2Busy || !aria2} onToggle={(on) => void toggleAria2(on)} />
+                    </div>
                   </div>
 
-                  </div>
-
-                  <div className="flex flex-col gap-2">
-                    <label
-                      className="flex flex-wrap items-center justify-between gap-2 rounded border px-2 py-1.5"
-                      style={{ borderColor: "var(--border)", background: "var(--surface)" }}
-                    >
-                      <span className="flex min-w-0 flex-col gap-0.5">
-                        <span className="text-[12px] font-medium" style={{ color: "var(--text)" }}>
-                          TFTP
-                        </span>
-                        <span className="mono text-[10px]" style={{ color: "var(--text3)" }}>
-                          Port 69 | {bootFileName}
-                          {status?.platform === "macos" && !status?.tftpRunning
-                            ? status?.macOsAdminCredentialCached
-                              ? " | admin cached"
-                              : status?.localMachineCredentialConfigured
-                                ? " | saved in Credentials"
-                                : " | admin for port 69"
-                            : ""}
-                        </span>
+                  <div className="netboot-block">
+                    <h4 className="netboot-block-title">TFTP</h4>
+                    <div className="netboot-fields">
+                      <span className="netboot-label" style={dirtyLabelStyle("tftpMode")}>TFTP mode</span>
+                      <select
+                        className="input-box mono h-[26px] text-[11px]"
+                        style={dirtyFieldOutline("tftpMode")}
+                        value={tftpMode}
+                        disabled={busy || loading}
+                        title="Router DHCP: site DHCP serves options 66/67. ProxyDHCP: Hyper-V / isolated lab on an external vSwitch or bridged NIC (Default Switch VMs will not PXE boot). Standalone: this host runs DHCP."
+                        onChange={(e) => onTftpModeChange(e.target.value as "router" | "standalone" | "proxy")}
+                      >
+                        <option value="router">Router DHCP</option>
+                        <option value="standalone">Standalone</option>
+                        <option value="proxy">ProxyDHCP</option>
+                      </select>
+                      <span className="netboot-label">Option 66</span>
+                      <span className="flex items-center gap-2">
+                        <span className="mono text-[11px]" style={{ color: hasLanIp ? "var(--purple)" : "var(--amber)" }}>{bootServerIp}</span>
+                        <button type="button" className="btn ml-auto py-0.5 text-[10px]" disabled={!hasLanIp || busy} onClick={() => void copyFieldValue("Option 66", bootServerIp)}>Copy</button>
                       </span>
-                      <span className="flex shrink-0 items-center gap-2">
-                        {statusBadge(!!status?.tftpRunning, "TFTP")}
+                      <span className="netboot-label" style={dirtyLabelStyle("tftpBootFile")}>Option 67</span>
+                      <span className="mono flex items-center gap-2 text-[11px]" style={{ color: "var(--accent2)" }}>
+                        {tftpBootFiles.length > 0 ? (
+                          <select
+                            className="mono max-w-full text-[11px]"
+                            style={dirtyFieldOutline("tftpBootFile")}
+                            value={bootFileName}
+                            disabled={busy || loading || !!menuRebuildMessage}
+                            onChange={(e) => onTftpBootFileChange(e.target.value)}
+                          >
+                            {tftpBootFiles.map((entry) => (
+                              <option key={entry.preset ? `preset-${entry.fileName}` : entry.fileName} value={entry.fileName}>
+                                {entry.displayLabel ?? entry.fileName}
+                                {!entry.preset && entry.missing ? " (missing)" : ""}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          bootFileName
+                        )}
+                        <button type="button" className="btn ml-auto py-0.5 text-[10px]" disabled={busy || !!menuRebuildMessage} onClick={() => void copyFieldValue("Option 67", bootFileName)}>Copy</button>
+                      </span>
+                      {status?.platform === "windows" && (<>
+                        <span className="netboot-label" style={dirtyLabelStyle("tftpd64Path")}>Tftpd64 path</span>
                         <input
-                          type="checkbox"
-                          checked={!!status?.tftpRunning}
+                          className="input-box mono text-[11px]"
+                          style={dirtyFieldOutline("tftpd64Path")}
+                          placeholder="C:\Program Files\Tftpd64\Tftpd64.exe"
+                          value={tftpd64Path}
                           disabled={busy || loading}
-                          title="Start or stop TFTP"
-                          onChange={(e) => void toggleTftp(e.target.checked)}
+                          onChange={(e) => onTftpd64PathChange(e.target.value)}
                         />
-                      </span>
-                    </label>
+                      </>)}
+                    </div>
+                    <p className="netboot-hint">Router DHCP: add options 66 and 67 to the site router's DHCP scope.</p>
                     {!status?.tftpRunning && (status?.tftpLastError || status?.tftpPort69KillCommand) && (
                       <div
                         className="rounded border px-2 py-1.5 text-[11px] leading-snug"
@@ -2380,29 +2447,47 @@ export function PxeWorkspace({
                         </button>
                       </div>
                     )}
-                    <label
-                      className="flex flex-wrap items-center justify-between gap-2 rounded border px-2 py-1.5"
-                      style={{ borderColor: "var(--border)", background: "var(--surface)" }}
-                    >
-                      <span className="flex min-w-0 flex-col gap-0.5">
-                        <span className="text-[12px] font-medium" style={{ color: "var(--text)" }}>
-                          HTTP
-                        </span>
-                        <span className="mono text-[10px]" style={{ color: "var(--text3)" }}>
-                          Port {httpPort.trim() || "8080"} | wimboot + WIMs
-                        </span>
-                      </span>
-                      <span className="flex shrink-0 items-center gap-2">
-                        {statusBadge(!!status?.httpRunning, "HTTP")}
-                        <input
-                          type="checkbox"
-                          checked={!!status?.httpRunning}
-                          disabled={busy || loading}
-                          title="Start or stop HTTP"
-                          onChange={(e) => void toggleHttp(e.target.checked)}
-                        />
-                      </span>
-                    </label>
+                  </div>
+
+                  <div className="netboot-block">
+                    <h4 className="netboot-block-title">HTTP</h4>
+                    <div className="netboot-fields">
+                      <span className="netboot-label" style={dirtyLabelStyle("interfaceId")}>IP binding</span>
+                      <select
+                        className="input-box mono h-[26px] text-[11px]"
+                        style={dirtyFieldOutline("interfaceId")}
+                        value={interfaceId}
+                        disabled={busy || loading}
+                        onChange={(e) => onInterfaceIdChange(e.target.value)}
+                      >
+                        {adapters.length === 0 ? (
+                          <option value="" disabled>
+                            {status ? "No usable IPv4 adapters" : "Waiting for sidecar..."}
+                          </option>
+                        ) : (
+                          <>
+                            <option value="">Default route adapter</option>
+                            {adapters.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.description || a.name} ({a.ipv4.join(", ")})
+                              </option>
+                            ))}
+                          </>
+                        )}
+                      </select>
+                      <span className="netboot-label" style={dirtyLabelStyle("httpPort")}>Port</span>
+                      <input
+                        className="input-box mono h-[26px] text-[11px] leading-none"
+                        style={dirtyFieldOutline("httpPort")}
+                        value={httpPort}
+                        disabled={busy || loading}
+                        onChange={(e) => onHttpPortChange(e.target.value)}
+                      />
+                      {hasLanIp && status?.httpUrl ? (<>
+                        <span className="netboot-label">URL</span>
+                        <span className="mono text-[11px]" style={{ color: "var(--text3)" }}>{status.httpUrl}</span>
+                      </>) : null}
+                    </div>
                     {!status?.httpRunning && (status?.httpLastError || status?.httpPortKillCommand) && (
                       <div
                         className="rounded border px-2 py-1.5 text-[11px] leading-snug"
@@ -2436,42 +2521,18 @@ export function PxeWorkspace({
                         </p>
                       </div>
                     )}
-                    <label
-                      className="flex flex-wrap items-center justify-between gap-2 rounded border px-2 py-1.5"
-                      style={{
-                        borderColor: hostFieldDirty("smbShareEnabled") ? "var(--amber)" : "var(--border)",
-                        background: "var(--surface)",
-                      }}
-                      title={smbShareTooltip}
-                    >
-                      <span className="flex min-w-0 flex-col gap-0.5">
-                        <span className="text-[12px] font-medium" style={{ color: "var(--text)" }}>
-                          SMB
-                        </span>
-                        <span className="mono text-[10px]" style={{ color: "var(--text3)" }}>
-                          {data?.smbShare?.shareName ?? "Deploy$"} | hidden, read-only
-                          {data?.smbShare?.authUser ? ` | ${data.smbShare.authDomain ?? "WORKGROUP"}\\${data.smbShare.authUser}` : ""}
-                        </span>
-                      </span>
-                      <span className="flex shrink-0 items-center gap-2">
-                        <span
-                          className="badge"
-                          style={{
-                            color: smbActive ? "var(--green)" : "var(--text3)",
-                            borderColor: smbActive ? "var(--green-dim)" : "var(--border)",
-                          }}
-                        >
-                          SMB: {smbActive ? "shared" : "off"}
-                        </span>
-                        <input
-                          type="checkbox"
-                          checked={smbShareEnabled}
-                          disabled={busy || loading}
-                          title="Share imaging library over SMB"
-                          onChange={(e) => onSmbShareEnabledChange(e.target.checked)}
-                        />
-                      </span>
-                    </label>
+                  </div>
+
+                  <div className="netboot-block">
+                    <h4 className="netboot-block-title">SMB</h4>
+                    <div className="netboot-fields">
+                      <span className="netboot-label">Share</span>
+                      <span className="mono text-[11px]" style={{ color: "var(--text2)" }}>{smbShareUnc}</span>
+                      <span className="netboot-label">Folder</span>
+                      <span className="mono text-[11px] break-all" style={{ color: "var(--text3)" }}>{smbSharePath}</span>
+                      <span className="netboot-label">Access</span>
+                      <span className="mono text-[11px]" style={{ color: "var(--text3)" }}>hidden, read-only{data?.smbShare?.authUser ? ` | ${data.smbShare.authDomain ?? "WORKGROUP"}\\${data.smbShare.authUser}` : ""}</span>
+                    </div>
                     {smbShareEnabled && (data?.smbShare?.tccBlocked || data?.smbShare?.error) && (
                       <div
                         className="rounded border px-2 py-1.5 text-[11px] leading-snug"
@@ -2500,115 +2561,36 @@ export function PxeWorkspace({
                         )}
                       </div>
                     )}
-                    {hostFormDirty ? (
-                      <div
-                        className="rounded border px-2 py-2"
-                        style={{ borderColor: "var(--amber)", background: "var(--surface)" }}
-                      >
-                        <p className="text-[11px] leading-snug" style={{ color: "var(--amber)" }}>
-                          Unsaved: {dirtyHostSummary}. Apply once to rebuild PXE menus and refresh scope values.
-                        </p>
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            className="btn btn-primary py-0.5 text-[11px]"
-                            disabled={busy || loading || !!menuRebuildMessage}
-                            onClick={() => void applyHostFormChanges()}
-                          >
-                            Apply changes
-                          </button>
-                          <button
-                            type="button"
-                            className="btn py-0.5 text-[11px]"
-                            disabled={busy || loading || !!menuRebuildMessage}
-                            onClick={cancelHostFormChanges}
-                          >
-                            Cancel changes
-                          </button>
-                        </div>
-                      </div>
-                    ) : null}
                   </div>
-                </div>
 
-                {hasLanIp && status?.httpUrl && (
-                  <p className="mono mt-2 text-[10px]" style={{ color: "var(--text3)" }}>
-                    {status.httpUrl}
-                  </p>
-                )}
-
-                <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  <label className="flex flex-col gap-1">
-                    <span className="mono text-[10px]" style={dirtyLabelStyle("interfaceId")}>
-                      Ethernet adapter
-                    </span>
-                    <select
-                      className="input-box mono h-[26px] text-[11px]"
-                      style={dirtyFieldOutline("interfaceId")}
-                      value={interfaceId}
-                      disabled={busy || loading}
-                      onChange={(e) => onInterfaceIdChange(e.target.value)}
+                  {hostFormDirty ? (
+                    <div
+                      className="rounded border px-2 py-2"
+                      style={{ borderColor: "var(--amber)", background: "var(--surface)" }}
                     >
-                      {adapters.length === 0 ? (
-                        <option value="" disabled>
-                          {status ? "No usable IPv4 adapters" : "Waiting for sidecar..."}
-                        </option>
-                      ) : (
-                        <>
-                          <option value="">Default route adapter</option>
-                          {adapters.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.description || a.name} ({a.ipv4.join(", ")})
-                            </option>
-                          ))}
-                        </>
-                      )}
-                    </select>
-                  </label>
-                  <label className="flex flex-col gap-1">
-                    <span className="mono text-[10px]" style={dirtyLabelStyle("httpPort")}>
-                      HTTP port
-                    </span>
-                    <input
-                      className="input-box mono h-[26px] text-[11px] leading-none"
-                      style={dirtyFieldOutline("httpPort")}
-                      value={httpPort}
-                      disabled={busy || loading}
-                      onChange={(e) => onHttpPortChange(e.target.value)}
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1">
-                    <span className="mono text-[10px]" style={dirtyLabelStyle("tftpMode")}>
-                      TFTP mode
-                    </span>
-                    <select
-                      className="input-box mono h-[26px] text-[11px]"
-                      style={dirtyFieldOutline("tftpMode")}
-                      value={tftpMode}
-                      disabled={busy || loading}
-                      title="Router DHCP: site DHCP serves options 66/67. ProxyDHCP: Hyper-V / isolated lab on an external vSwitch or bridged NIC (Default Switch VMs will not PXE boot). Standalone: this host runs DHCP."
-                      onChange={(e) => onTftpModeChange(e.target.value as "router" | "standalone" | "proxy")}
-                    >
-                      <option value="router">Router DHCP</option>
-                      <option value="standalone">Standalone</option>
-                      <option value="proxy">ProxyDHCP</option>
-                    </select>
-                  </label>
-                  {status?.platform === "windows" && (
-                    <label className="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
-                      <span className="mono text-[10px]" style={dirtyLabelStyle("tftpd64Path")}>
-                        Tftpd64 path
-                      </span>
-                      <input
-                        className="input-box mono text-[11px]"
-                        style={dirtyFieldOutline("tftpd64Path")}
-                        placeholder="C:\Program Files\Tftpd64\Tftpd64.exe"
-                        value={tftpd64Path}
-                        disabled={busy || loading}
-                        onChange={(e) => onTftpd64PathChange(e.target.value)}
-                      />
-                    </label>
-                  )}
+                      <p className="text-[11px] leading-snug" style={{ color: "var(--amber)" }}>
+                        Unsaved: {dirtyHostSummary}. Apply once to rebuild PXE menus and refresh scope values.
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          className="btn btn-primary py-0.5 text-[11px]"
+                          disabled={busy || loading || !!menuRebuildMessage}
+                          onClick={() => void applyHostFormChanges()}
+                        >
+                          Apply changes
+                        </button>
+                        <button
+                          type="button"
+                          className="btn py-0.5 text-[11px]"
+                          disabled={busy || loading || !!menuRebuildMessage}
+                          onClick={cancelHostFormChanges}
+                        >
+                          Cancel changes
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
                   </>
                 ) : null}
