@@ -180,6 +180,21 @@ function isDirectDriverHttpDownload(params: {
  *   tabs=["images"]            -> Operating Systems
  *   default                    -> both (no node uses it)
  */
+/**
+ * Last payloads per panel, kept across remounts: the console unmounts a panel when
+ * another node is selected, so every return used to start from blank and wait on
+ * the sidecar. Rows now paint at once from here and refresh behind (stale-while-
+ * revalidate, docs/DATA_FRESHNESS.md).
+ */
+const lastPayloads: {
+  trackerOs?: Aria2TrackerCatalog;
+  trackerFull?: Aria2TrackerCatalog;
+  evalIso?: EvalIsoCatalogResponse;
+  storeIsos?: PxeBootIsoEntry[];
+  linuxNetboot?: PxeBootLinuxNetbootResponse;
+  config?: Aria2PluginConfig;
+} = {};
+
 export function ContentWorkspace({
   tabs,
   title,
@@ -189,9 +204,14 @@ export function ContentWorkspace({
 } = {}) {
   const visibleTabs: readonly TabId[] = tabs ?? (["images", "drivers"] as const);
   const [tab, setTab] = useState<TabId>(visibleTabs[0] ?? "images");
-  const [config, setConfig] = useState<Aria2PluginConfig | null>(null);
+  // Operating Systems needs only the OS rows; the full payload walks all five vendor
+  // driver catalogs (~1500 rows) and is for Out-of-Box Drivers.
+  const osOnly = !visibleTabs.includes("drivers");
+  const [config, setConfig] = useState<Aria2PluginConfig | null>(lastPayloads.config ?? null);
   const [downloads, setDownloads] = useState<Aria2DownloadsPayload | null>(null);
-  const [tracker, setTracker] = useState<Aria2TrackerCatalog | null>(null);
+  const [tracker, setTracker] = useState<Aria2TrackerCatalog | null>(
+    (osOnly ? (lastPayloads.trackerOs ?? lastPayloads.trackerFull) : lastPayloads.trackerFull) ?? null,
+  );
   const [uriInput, setUriInput] = useState("");
   const [assetKind, setAssetKind] = useState<AssetKind>("auto");
   const [modelAlias, setModelAlias] = useState("");
@@ -214,13 +234,13 @@ export function ContentWorkspace({
   const [catalogRefreshBusy, setCatalogRefreshBusy] = useState(false);
   // Microsoft Evaluation Center media. Cached catalog (14 days) - the sidecar never
   // scrapes on the dispatch thread, so this is just a read of the cache plus disk state.
-  const [evalIso, setEvalIso] = useState<EvalIsoCatalogResponse | null>(null);
+  const [evalIso, setEvalIso] = useState<EvalIsoCatalogResponse | null>(lastPayloads.evalIso ?? null);
   const [evalIsoBusy, setEvalIsoBusy] = useState(false);
   // What is actually in the ISO store: downloaded evaluation media and anything imported
   // by hand. This is the list that answers "where did my ISO go".
-  const [storeIsos, setStoreIsos] = useState<PxeBootIsoEntry[]>([]);
+  const [storeIsos, setStoreIsos] = useState<PxeBootIsoEntry[]>(lastPayloads.storeIsos ?? []);
   // Debian network installers: no ISO, kernel + initrd from the mirror kept in the store.
-  const [linuxNetboot, setLinuxNetboot] = useState<PxeBootLinuxNetbootResponse | null>(null);
+  const [linuxNetboot, setLinuxNetboot] = useState<PxeBootLinuxNetbootResponse | null>(lastPayloads.linuxNetboot ?? null);
   const [linuxNetbootBusy, setLinuxNetbootBusy] = useState<string | null>(null);
   const [isoBusy, setIsoBusy] = useState(false);
   const [imageRootPreview, setImageRootPreview] = useState("");
@@ -235,6 +255,7 @@ export function ContentWorkspace({
         await aria2SidecarParams(),
       );
       setConfig(data);
+      lastPayloads.config = data;
     } catch (e) {
       toast.error("aria2", e instanceof Error ? e.message : String(e));
     } finally {
@@ -263,12 +284,14 @@ export function ContentWorkspace({
 
   const loadTracker = useCallback(async () => {
     try {
-      const data = await sidecar.invoke<Aria2TrackerCatalog>("GetAria2TrackerCatalog");
+      const data = await sidecar.invoke<Aria2TrackerCatalog>("GetAria2TrackerCatalog", osOnly ? { osOnly: true } : {});
       setTracker(data);
+      if (osOnly) lastPayloads.trackerOs = data;
+      else lastPayloads.trackerFull = data;
     } catch (e) {
       toast.error("aria2 tracker", e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [osOnly]);
 
   const loadEvalIso = useCallback(async () => {
     try {
@@ -277,6 +300,7 @@ export function ContentWorkspace({
         await aria2SidecarParams(),
       );
       setEvalIso(data);
+      lastPayloads.evalIso = data;
     } catch (e) {
       toast.error("Windows media", e instanceof Error ? e.message : String(e));
     }
@@ -288,6 +312,7 @@ export function ContentWorkspace({
       // (process probes, mounts, adapters) where the inventory alone is ~3 ms.
       const data = await sidecar.invoke<{ isos?: PxeBootIsoEntry[] }>("ListPxeBootIsos", await aria2SidecarParams());
       setStoreIsos(data?.isos ?? []);
+      lastPayloads.storeIsos = data?.isos ?? [];
     } catch {
       /* Netboot plug-in may be off - the section just stays empty */
     }
@@ -333,6 +358,7 @@ export function ContentWorkspace({
     try {
       const data = await sidecar.invoke<PxeBootLinuxNetbootResponse>("ListPxeBootLinuxNetboot", await aria2SidecarParams());
       setLinuxNetboot(data ?? null);
+      lastPayloads.linuxNetboot = data ?? undefined;
     } catch (e) {
       toast.error("Linux installers", e instanceof Error ? e.message : String(e));
     }
@@ -350,6 +376,7 @@ export function ContentWorkspace({
           await aria2SidecarParams({ id: row.id, codename: row.codename, arch: row.arch }),
         );
         setLinuxNetboot(data ?? null);
+        lastPayloads.linuxNetboot = data ?? undefined;
         if (data?.queued) {
           toast.info("Linux installers", `${data.fileName ?? "ISO"} is downloading - progress shows under Transfers below. The menu entry appears when it lands.`);
           void refreshDownloads();
@@ -378,6 +405,7 @@ export function ContentWorkspace({
         );
         void loadStoreIsos();
         setLinuxNetboot(data ?? null);
+        lastPayloads.linuxNetboot = data ?? undefined;
         toast.info("Linux installers", `${row.label} ${row.arch} removed from the PXE menu.`);
       } catch (e) {
         toast.error("Linux installers", e instanceof Error ? e.message : String(e));
@@ -561,12 +589,12 @@ export function ContentWorkspace({
 
   useEffect(() => {
     void loadConfig();
-    void loadTracker();
+    // loadTracker runs from the tab effect below - calling it here too fetched it twice.
     void loadEvalIso();
     void loadStoreIsos();
     void loadLinuxNetboot();
     void refreshImageDestination();
-  }, [loadConfig, loadEvalIso, loadLinuxNetboot, loadStoreIsos, loadTracker, refreshImageDestination]);
+  }, [loadConfig, loadEvalIso, loadLinuxNetboot, loadStoreIsos, refreshImageDestination]);
 
   const ensureBinary = useCallback(async () => {
     setInstallBusy(true);
@@ -637,6 +665,10 @@ export function ContentWorkspace({
             }));
           }
         }
+        return;
+      }
+      if (ev.event === "job-finished" && (ev.data as { job?: string } | undefined)?.job === "tracker-peer-scrape") {
+        void loadTracker();
         return;
       }
       if (ev.event === "eval-iso-catalog-refresh") {

@@ -2036,7 +2036,10 @@ function Clear-AppAria2TrackerCatalogPayloadCache {
 }
 
 function Get-AppAria2TrackerCatalogPayload {
-    param([switch]$Force)
+    # -OsOnly: just the OS rows (torrents, OEM ISOs) for Operating Systems - none of
+    # the five vendor driver catalogs it never shows. A warm full payload is a superset,
+    # so it is served when there is one.
+    param([switch]$Force, [switch]$OsOnly)
     $nowUtc = (Get-Date).ToUniversalTime()
     if (-not $Force -and $script:AppAria2TrackerPayloadCache -and
         ($nowUtc - $script:AppAria2TrackerPayloadCache.at).TotalSeconds -lt $script:AppAria2TrackerPayloadTtlSeconds) {
@@ -2046,8 +2049,11 @@ function Get-AppAria2TrackerCatalogPayload {
     $torrentRows = @(Get-AppAria2TorrentCatalogRows -Tracker $tracker)
     $oemIsoRows = @(Get-AppAria2OemIsoCatalogRows -Tracker $tracker)
     if (Test-AppSidecarCommand Add-AppAria2TorrentPeerCountsToRows) {
-        $torrentRows = @(Add-AppAria2TorrentPeerCountsToRows -Rows $torrentRows)
-        $oemIsoRows = @(Add-AppAria2TorrentPeerCountsToRows -Rows $oemIsoRows)
+        # Cache only - never scrape trackers on the dispatch thread; stale counts are
+        # refreshed by a background job and the panel reloads on its job-finished.
+        $torrentRows = @(Add-AppAria2TorrentPeerCountsToRows -Rows $torrentRows -CacheOnly)
+        $oemIsoRows = @(Add-AppAria2TorrentPeerCountsToRows -Rows $oemIsoRows -CacheOnly)
+        if (Test-AppSidecarCommand Start-AppAria2TrackerPeerCountRefresh) { Start-AppAria2TrackerPeerCountRefresh }
     }
     $catalogMeta = @{
         torrents    = $torrentRows
@@ -2057,6 +2063,11 @@ function Get-AppAria2TrackerCatalogPayload {
         siteStatsUrl = [string](Get-AppAria2JsonProp -Item $tracker -Name 'siteStatsUrl')
         trackerUrl  = [string](Get-AppAria2JsonProp -Item $tracker -Name 'manifestUrl')
         generatedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+    if ($OsOnly) {
+        $catalogMeta['drivers'] = @()
+        $catalogMeta['osOnly'] = $true
+        return $catalogMeta
     }
     if (-not (Test-AppSidecarCommand Read-AppPxeBootDriversSeed)) {
         $catalogMeta['drivers'] = @()

@@ -243,8 +243,17 @@ function Get-AppAria2TorrentFileBytesForCatalogRow {
 }
 
 function Add-AppAria2TorrentPeerCountsToRows {
+    <#
+        -CacheOnly: answer from the peer cache whatever its age and never touch the
+        network - the dispatch-thread path. A synchronous scrape here cost up to 20 s
+        per row per tracker (plus a 120 s .torrent fetch) on the first Operating Systems
+        open of every 15 minutes (Craig, 2026-11-19: "way way too slow to load").
+        Stale or missing rows set $script:AppAria2TrackerPeerCountsStale so the
+        caller can start the background refresh (Update-AppAria2TrackerPeerCounts).
+    #>
     param(
-        [Parameter(Mandatory)]$Rows
+        [Parameter(Mandatory)]$Rows,
+        [switch]$CacheOnly
     )
     if (@($Rows).Count -eq 0) { return @() }
     $packagingDir = Get-AppAria2PackagingDir
@@ -288,6 +297,21 @@ function Add-AppAria2TorrentPeerCountsToRows {
             }
         }
 
+        if ($CacheOnly) {
+            # Stale or never scraped: show the last known counts, refresh off-thread.
+            $script:AppAria2TrackerPeerCountsStale = $true
+            if ($cached) {
+                $seedVal = Get-AppAria2JsonProp -Item $cached -Name 'seeders'
+                $leechVal = Get-AppAria2JsonProp -Item $cached -Name 'leechers'
+                if ($null -ne $seedVal) { $updated['seeders'] = [int]$seedVal }
+                if ($null -ne $leechVal) { $updated['leechers'] = [int]$leechVal }
+                $fa = [string](Get-AppAria2JsonProp -Item $cached -Name 'fetchedAt')
+                if ($fa) { $updated['peerCountsAt'] = $fa }
+            }
+            [void]$out.Add($updated)
+            continue
+        }
+
         $torrentBytes = Get-AppAria2TorrentFileBytesForCatalogRow -Row $row -PackagingDir $packagingDir
         if (-not $torrentBytes) {
             [void]$out.Add($updated)
@@ -320,4 +344,29 @@ function Add-AppAria2TorrentPeerCountsToRows {
         Write-AppAria2TrackerPeerCache -Cache $cache
     }
     @($out)
+}
+
+
+$script:AppAria2TrackerPeerCountsStale = $false
+
+function Update-AppAria2TrackerPeerCounts {
+    <#
+        Background job body (Start-AppSidecarJob 'tracker-peer-scrape'): scrape every
+        OS catalog row whose cached count is stale and write the peer cache. Runs in a
+        child pwsh, so it re-reads the manifest from disk and returns only a count.
+    #>
+    $tracker = Read-AppAria2TrackerManifest
+    $rows = @(@(Get-AppAria2TorrentCatalogRows -Tracker $tracker) + @(Get-AppAria2OemIsoCatalogRows -Tracker $tracker))
+    $out = @(Add-AppAria2TorrentPeerCountsToRows -Rows $rows)
+    @{ rows = $out.Count }
+}
+
+function Start-AppAria2TrackerPeerCountRefresh {
+    # Start the background scrape when the last cache-only read found stale rows.
+    if (-not $script:AppAria2TrackerPeerCountsStale) { return }
+    $script:AppAria2TrackerPeerCountsStale = $false
+    if (-not (Test-AppSidecarCommand Start-AppSidecarJob)) { return }
+    [void](Start-AppSidecarJob -Name 'tracker-peer-scrape' -FunctionName 'Update-AppAria2TrackerPeerCounts' -TimeoutMinutes 10 -OnComplete {
+            Clear-AppAria2TrackerCatalogPayloadCache
+        })
 }

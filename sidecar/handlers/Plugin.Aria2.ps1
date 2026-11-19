@@ -49,7 +49,8 @@ function Handle-GetAria2TrackerCatalog {
     if (-not (Test-AppSidecarCommand Get-AppAria2TrackerCatalogPayload)) {
         throw 'GetAria2TrackerCatalog: PXE integration not loaded.'
     }
-    $data = Get-AppAria2TrackerCatalogPayload
+    $osOnly = [bool](Get-AppSidecarParam -Params $Params -Name 'osOnly')
+    $data = if ($osOnly) { Get-AppAria2TrackerCatalogPayload -OsOnly } else { Get-AppAria2TrackerCatalogPayload }
     Write-SidecarResponse -Id $Id -Data $data
 }
 
