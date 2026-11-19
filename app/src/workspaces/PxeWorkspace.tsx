@@ -592,6 +592,15 @@ function ServiceRow({
   );
 }
 
+/** "inherited" marker for a per-boot-image branding row that follows the global set. */
+function InheritedTag() {
+  return (
+    <span className="badge" style={{ color: "var(--text3)", borderColor: "var(--border)" }} title="Not set for this boot image - follows All boot images">
+      inherited
+    </span>
+  );
+}
+
 function serviceDotState(running: boolean): SessionState {
   return running ? "connected" : "unknown";
 }
@@ -705,9 +714,13 @@ export function PxeWorkspace({
   const [installImagesBusy, setInstallImagesBusy] = useState(false);
   // Boot WIM customisation: the WinPE background, injected as an overlay at boot.
   const [branding, setBranding] = useState<PxeBootBrandingStatus | null>(null);
+  // Which boot image the branding rows edit: "" = all boot images (the global set),
+  // else one WIM's own overrides over it (Craig, 2026-11-19: per boot image).
+  const [brandingWim, setBrandingWim] = useState("");
+  const brandingParams = useMemo(() => (brandingWim ? { wimName: brandingWim } : {}), [brandingWim]);
   const loadBranding = useCallback(async () => {
     try {
-      const s = await sidecar.invoke<PxeBootBrandingStatus>("GetPxeBootBrandingStatus");
+      const s = await sidecar.invoke<PxeBootBrandingStatus>("GetPxeBootBrandingStatus", brandingParams);
       setBranding(s);
       setDeployTitle(s.deployTitle ?? "");
       setUiAccent(s.uiAccent ? `#${s.uiAccent}` : "");
@@ -715,7 +728,7 @@ export function PxeWorkspace({
     } catch {
       /* panel still works without it */
     }
-  }, []);
+  }, [brandingParams]);
   const pickWinpeBackground = useCallback(async () => {
     const picked = await open({
       multiple: false,
@@ -723,12 +736,14 @@ export function PxeWorkspace({
     });
     if (!picked || Array.isArray(picked)) return;
     try {
-      setBranding(await sidecar.invoke<PxeBootBrandingStatus>("SetPxeBootBrandingImage", { sourcePath: picked }));
+      setBranding(
+        await sidecar.invoke<PxeBootBrandingStatus>("SetPxeBootBrandingImage", { sourcePath: picked, ...brandingParams }),
+      );
       toast.success(PLUGIN_TITLE, "Background set - it applies on the next boot.");
     } catch (e) {
       toast.error(PLUGIN_TITLE, e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [brandingParams]);
   // wdk-ui panel colours; "" = built-in scheme. Kept as #RRGGBB for the pickers.
   const [uiAccent, setUiAccent] = useState("");
   const [uiPanel, setUiPanel] = useState("");
@@ -737,6 +752,7 @@ export function PxeWorkspace({
       const s = await sidecar.invoke<PxeBootBrandingStatus>("SetPxeBootDeployUiColors", {
         accent: accent.replace(/^#/, ""),
         panel: panel.replace(/^#/, ""),
+        ...brandingParams,
       });
       setBranding(s);
       setUiAccent(s.uiAccent ? `#${s.uiAccent}` : "");
@@ -744,29 +760,33 @@ export function PxeWorkspace({
     } catch (e) {
       toast.error(PLUGIN_TITLE, e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [brandingParams]);
   const [deployTitle, setDeployTitle] = useState("");
   const saveDeployTitle = useCallback(async (title: string) => {
     try {
-      const s = await sidecar.invoke<PxeBootBrandingStatus>("SetPxeBootDeployUiTitle", { title });
+      const s = await sidecar.invoke<PxeBootBrandingStatus>("SetPxeBootDeployUiTitle", { title, ...brandingParams });
       setBranding(s);
       setDeployTitle(s.deployTitle ?? "");
     } catch (e) {
       toast.error(PLUGIN_TITLE, e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [brandingParams]);
   const clearWinpeBackground = useCallback(async () => {
     try {
-      const s = await sidecar.invoke<PxeBootBrandingStatus>("ClearPxeBootBrandingImage");
+      const s = await sidecar.invoke<PxeBootBrandingStatus>("ClearPxeBootBrandingImage", brandingParams);
       setBranding(s);
       toast.success(
         PLUGIN_TITLE,
-        s.winpeBackground?.present ? "Background reset to the default - it applies on the next boot." : "Background cleared.",
+        brandingWim
+          ? "Background follows all boot images again - it applies on the next boot."
+          : s.winpeBackground?.present
+            ? "Background reset to the default - it applies on the next boot."
+            : "Background cleared.",
       );
     } catch (e) {
       toast.error(PLUGIN_TITLE, e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [brandingParams, brandingWim]);
   // Domain join is an optional addition, not part of every sequence: a sequence is
   // "joining" when it has a domain set, or when the operator has just ticked the box
   // and has not typed one yet.
@@ -2853,13 +2873,37 @@ export function PxeWorkspace({
                     Open WIM folder
                   </button>
                 </div>
+                <div className="mb-2 flex flex-wrap items-center gap-2 text-[12px]">
+                  <span className="mono text-[10px] uppercase tracking-wider" style={{ color: "var(--text3)" }}>
+                    Branding for
+                  </span>
+                  <select
+                    className="input-box mono h-[26px] text-[11px]"
+                    value={brandingWim}
+                    onChange={(e) => setBrandingWim(e.target.value)}
+                    title="Header, panel colours and background shown while a device deploys. A boot image inherits anything it does not set itself."
+                  >
+                    <option value="">All boot images</option>
+                    {wims.map((w) => (
+                      <option key={w.fileName} value={w.fileName}>
+                        {w.fileName}
+                      </option>
+                    ))}
+                  </select>
+                  {brandingWim ? (
+                    <span className="text-[11px]" style={{ color: "var(--text3)" }}>
+                      Unset rows follow All boot images.
+                    </span>
+                  ) : null}
+                </div>
                 <div
                   className="mb-3 flex flex-wrap items-center gap-2 rounded-sm border px-2 py-1.5 text-[12px]"
-                  style={{ borderColor: "var(--border)" }}
+                  style={{ borderColor: brandingWim && branding?.overrides?.background ? "var(--accent2)" : "var(--border)" }}
                 >
                   <span className="mono text-[10px] uppercase tracking-wider" style={{ color: "var(--text3)" }}>
                     Background
                   </span>
+                  {brandingWim && !branding?.overrides?.background ? <InheritedTag /> : null}
                   <span style={{ color: "var(--text2)" }}>
                     {branding?.winpeBackground?.custom
                       ? `Custom (${Math.max(1, Math.round((branding.winpeBackground.sizeBytes ?? 0) / 1024))} KB)`
@@ -2870,7 +2914,13 @@ export function PxeWorkspace({
                   <button className="btn ml-auto" type="button" onClick={() => void pickWinpeBackground()}>
                     {branding?.winpeBackground?.present ? "Replace..." : "Set background..."}
                   </button>
-                  {branding?.winpeBackground?.custom ? (
+                  {brandingWim ? (
+                    branding?.overrides?.background ? (
+                      <button className="btn" type="button" onClick={() => void clearWinpeBackground()}>
+                        Use global
+                      </button>
+                    ) : null
+                  ) : branding?.winpeBackground?.custom ? (
                     <button className="btn" type="button" onClick={() => void clearWinpeBackground()}>
                       Use default
                     </button>
@@ -2883,9 +2933,14 @@ export function PxeWorkspace({
                   <span className="mono text-[10px] uppercase tracking-wider" style={{ color: "var(--text3)" }}>
                     Header
                   </span>
+                  {brandingWim && !branding?.overrides?.title ? <InheritedTag /> : null}
                   <input
                     className="input-box h-[26px] flex-1 text-[12px]"
-                    placeholder="Shown above the deploy stages - blank uses the product name"
+                    placeholder={
+                      brandingWim
+                        ? "Blank follows All boot images"
+                        : "Shown above the deploy stages - blank uses the product name"
+                    }
                     value={deployTitle}
                     maxLength={60}
                     spellCheck={false}
@@ -2902,6 +2957,7 @@ export function PxeWorkspace({
                   <span className="mono text-[10px] uppercase tracking-wider" style={{ color: "var(--text3)" }}>
                     Panel colours
                   </span>
+                  {brandingWim && !branding?.overrides?.colors ? <InheritedTag /> : null}
                   <label className="flex items-center gap-1" style={{ color: "var(--text2)" }} title="Highlight for the running stage and title rule">
                     Accent
                     <input
@@ -2925,9 +2981,9 @@ export function PxeWorkspace({
                   <span style={{ color: "var(--text3)" }}>
                     {branding?.uiAccent || branding?.uiPanel ? "Custom" : "Built-in scheme"}
                   </span>
-                  {branding?.uiAccent || branding?.uiPanel ? (
+                  {(brandingWim ? branding?.overrides?.colors : branding?.uiAccent || branding?.uiPanel) ? (
                     <button className="btn ml-auto" type="button" onClick={() => void saveUiColors("", "")}>
-                      Reset
+                      {brandingWim ? "Use global" : "Reset"}
                     </button>
                   ) : null}
                 </div>

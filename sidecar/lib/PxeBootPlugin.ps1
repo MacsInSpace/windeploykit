@@ -1128,6 +1128,13 @@ function Get-AppPxeBootWimOverlayInitrdLines {
                 }
                 $profileLines += ('initrd -n {0} ${{http_base}}/{1}/{2} {0}' -f $entry.WinPeName, $servedSubdir, $entry.ServedName)
             } else {
+                # Per-boot-image branding: a WIM with its own header / colours /
+                # background is served those from deploy/wim/<key>/ instead.
+                $wimRel = Get-AppPxeBootWimBrandingServedRel -WimName $WimFileName -ServedName ([string]$entry.ServedName)
+                if ($wimRel) {
+                    $profileLines += ('initrd -n {0} ${{http_base}}/{1} {0} ||' -f $entry.WinPeName, $wimRel)
+                    continue
+                }
                 # Optional files are listed UNCONDITIONALLY with iPXE's `||` ignore-failure
                 # idiom. Emitting them only-when-present made the menu a snapshot of a
                 # moving directory: winpe.jpg was mid-republish during a service start and
@@ -3754,6 +3761,10 @@ function Write-AppPxeBootDeployOverlayFiles {
     } catch {
         Write-SidecarLogVerbose "PXE boot: share tools publish failed - $($_.Exception.Message)"
     }
+    # Per-boot-image overrides (deploy/wim/<key>/) beside the global files.
+    try { Write-AppPxeBootWimBrandingOverlayFiles -Dir $Dir } catch {
+        Write-SidecarLog "PXE boot: per-boot-image branding publish failed - $($_.Exception.Message)"
+    }
     # Console-UI customisation: header line and optional ASCII logo.
     foreach ($pair in @(
             @{ src = (Get-AppPxeBootDeployUiTitlePath); name = 'deploy.title' },
@@ -3853,8 +3864,103 @@ $script:AppPxeBootWinPeBackgroundName = 'winpe.jpg'
 # anything past 1080p is initrd bytes for nothing (Craig's 4772-px import made a 40 MB BMP).
 $script:AppPxeBootDeployBackgroundMaxWidth = 1920
 
+# --- Per-boot-image branding (Craig, 2026-11-19: "the Header, color and BG per boot
+# device") ------------------------------------------------------------------------------
+# http/branding/ holds the global header, colours and background. A boot WIM may
+# override any of the three in http/branding/wim/<key>/ with the same file names;
+# whatever it does not override it inherits. The overrides are published to
+# http/deploy/wim/<key>/ and that WIM's menu entry points its initrd lines there.
+# The WIM itself is still never modified.
+$script:AppPxeBootWimBrandingSources = @{
+    # served name -> source file name in the branding dir
+    'deploy.title'  = 'deploy.title'
+    'deploy-ui.cfg' = 'deploy-ui.cfg'
+    'deploy-bg.bmp' = 'winpe.jpg'
+}
+
+function ConvertTo-AppPxeBootWimBrandingKey {
+    param([Parameter(Mandatory)][string]$WimName)
+    $k = ([IO.Path]::GetFileName($WimName.Trim())).ToLowerInvariant() -replace '[^a-z0-9._-]', '-'
+    if ([string]::IsNullOrWhiteSpace($k) -or $k -in @('.', '..')) { throw "Not a boot WIM name: $WimName" }
+    return $k
+}
+
+function Get-AppPxeBootBrandingDir {
+    # The global branding dir, or a boot WIM's override dir with -WimName.
+    param([string]$WimName)
+    $dir = (Get-AppPxeBootLayoutPaths).brandingDir
+    if ([string]::IsNullOrWhiteSpace($WimName)) { return $dir }
+    Join-Path (Join-Path $dir 'wim') (ConvertTo-AppPxeBootWimBrandingKey -WimName $WimName)
+}
+
+function Get-AppPxeBootWimBrandingServedRel {
+    # http-relative path of a WIM's own copy of a branding file, or $null to inherit.
+    param([Parameter(Mandatory)][string]$WimName, [Parameter(Mandatory)][string]$ServedName)
+    $srcName = $script:AppPxeBootWimBrandingSources[$ServedName]
+    if (-not $srcName) { return $null }
+    $key = ConvertTo-AppPxeBootWimBrandingKey -WimName $WimName
+    $src = Join-Path (Join-Path (Join-Path (Get-AppPxeBootLayoutPaths).brandingDir 'wim') $key) $srcName
+    if (-not (Test-Path -LiteralPath $src)) { return $null }
+    return "deploy/wim/$key/$ServedName"
+}
+
+function Write-AppPxeBootWimBrandingOverlayFiles {
+    <#
+        Publish every boot WIM's branding overrides into <Dir>/wim/<key>/ and drop
+        served folders whose override is gone. Called from the overlay publish.
+    #>
+    param([Parameter(Mandatory)][string]$Dir)
+    $srcRoot = Join-Path (Get-AppPxeBootLayoutPaths).brandingDir 'wim'
+    $dstRoot = Join-Path $Dir 'wim'
+    $keys = @()
+    if (Test-Path -LiteralPath $srcRoot) {
+        $keys = @(Get-ChildItem -LiteralPath $srcRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+    }
+    foreach ($key in $keys) {
+        $src = Join-Path $srcRoot $key
+        $dst = Join-Path $dstRoot $key
+        if (-not (Test-Path -LiteralPath $dst)) { $null = New-Item -Path $dst -ItemType Directory -Force }
+        foreach ($name in @('deploy.title', 'deploy-ui.cfg')) {
+            $from = Join-Path $src $name
+            $to = Join-Path $dst $name
+            if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination $to -Force }
+            elseif (Test-Path -LiteralPath $to) { Remove-Item -LiteralPath $to -Force -ErrorAction SilentlyContinue }
+        }
+        $jpg = Join-Path $src $script:AppPxeBootWinPeBackgroundName
+        $bmp = Join-Path $dst 'deploy-bg.bmp'
+        $stamp = Join-Path $src 'deploy-bg.stamp'
+        if (Test-Path -LiteralPath $jpg) {
+            $want = '{0}|{1}' -f (Get-Item -LiteralPath $jpg).LastWriteTimeUtc.Ticks, $script:AppPxeBootDeployBackgroundMaxWidth
+            $have = if (Test-Path -LiteralPath $stamp) { [string](Get-Content -LiteralPath $stamp -Raw -ErrorAction SilentlyContinue) } else { '' }
+            if (-not (Test-Path -LiteralPath $bmp) -or $have.Trim() -ne $want) {
+                if (Convert-AppPxeBootImageFile -Source $jpg -Destination $bmp -Format 'bmp' -MaxWidth $script:AppPxeBootDeployBackgroundMaxWidth) {
+                    [System.IO.File]::WriteAllText($stamp, $want, (New-Object System.Text.UTF8Encoding $false))
+                    Write-SidecarLog "PXE boot: published the deploy background for boot image '$key'"
+                }
+            }
+        } else {
+            if (Test-Path -LiteralPath $bmp) { Remove-Item -LiteralPath $bmp -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $stamp) { Remove-Item -LiteralPath $stamp -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    if (Test-Path -LiteralPath $dstRoot) {
+        foreach ($served in @(Get-ChildItem -LiteralPath $dstRoot -Directory -ErrorAction SilentlyContinue)) {
+            if ($served.Name -notin $keys) { Remove-Item -LiteralPath $served.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+}
+
+function Remove-AppPxeBootWimBrandingDirIfEmpty {
+    param([Parameter(Mandatory)][string]$WimName)
+    $dir = Get-AppPxeBootBrandingDir -WimName $WimName
+    if (-not (Test-Path -LiteralPath $dir)) { return }
+    $left = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'deploy-bg.stamp' })
+    if ($left.Count -eq 0) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 function Get-AppPxeBootDeployUiTitlePath {
-    Join-Path (Get-AppPxeBootLayoutPaths).brandingDir 'deploy.title'
+    param([string]$WimName)
+    Join-Path (Get-AppPxeBootBrandingDir -WimName $WimName) 'deploy.title'
 }
 
 function Get-AppPxeBootDeployUiLogoPath {
@@ -3862,7 +3968,8 @@ function Get-AppPxeBootDeployUiLogoPath {
 }
 
 function Get-AppPxeBootDeployUiCfgPath {
-    Join-Path (Get-AppPxeBootLayoutPaths).brandingDir 'deploy-ui.cfg'
+    param([string]$WimName)
+    Join-Path (Get-AppPxeBootBrandingDir -WimName $WimName) 'deploy-ui.cfg'
 }
 
 function Set-AppPxeBootDeployUiColors {
@@ -3874,7 +3981,9 @@ function Set-AppPxeBootDeployUiColors {
     #>
     param(
         [AllowEmptyString()][string]$Accent,
-        [AllowEmptyString()][string]$Panel
+        [AllowEmptyString()][string]$Panel,
+        # A boot WIM's own colours; both empty = inherit the global ones again.
+        [string]$WimName
     )
     $clean = @{}
     foreach ($pair in @(@{ k = 'accent'; v = $Accent }, @{ k = 'panel'; v = $Panel })) {
@@ -3884,20 +3993,24 @@ function Set-AppPxeBootDeployUiColors {
         $clean[$pair.k] = $v.ToUpperInvariant()
     }
     $paths = Get-AppPxeBootLayoutPaths
-    $path = Get-AppPxeBootDeployUiCfgPath
+    $path = Get-AppPxeBootDeployUiCfgPath -WimName $WimName
+    $dir = Split-Path -Parent $path
     if ($clean.Count -eq 0) {
-        foreach ($f in @($path, (Join-Path (Join-Path $paths.httpRoot 'deploy') 'deploy-ui.cfg'))) {
+        $targets = @($path)
+        if (-not $WimName) { $targets += (Join-Path (Join-Path $paths.httpRoot 'deploy') 'deploy-ui.cfg') }
+        foreach ($f in $targets) {
             if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
         }
-        Write-SidecarLog 'PXE boot: deploy panel colours cleared'
+        if ($WimName) { Remove-AppPxeBootWimBrandingDirIfEmpty -WimName $WimName }
+        Write-SidecarLog "PXE boot: deploy panel colours cleared$(if ($WimName) { " for $WimName (inherits)" })"
     } else {
-        if (-not (Test-Path -LiteralPath $paths.brandingDir)) { $null = New-Item -Path $paths.brandingDir -ItemType Directory -Force }
+        if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -Path $dir -ItemType Directory -Force }
         $lines = @($clean.Keys | Sort-Object | ForEach-Object { "$_=$($clean[$_])" })
         # CRLF for the same reason as deploy.title - a WinPE-side reader.
         [System.IO.File]::WriteAllText($path, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding $false))
-        Write-SidecarLog "PXE boot: deploy panel colours set ($($lines -join ', '))"
+        Write-SidecarLog "PXE boot: deploy panel colours set ($($lines -join ', '))$(if ($WimName) { " for $WimName" })"
     }
-    Get-AppPxeBootBrandingStatus
+    Get-AppPxeBootBrandingStatus -WimName $WimName
 }
 
 function Set-AppPxeBootDeployUiTitle {
@@ -3906,31 +4019,37 @@ function Set-AppPxeBootDeployUiTitle {
         The header line the deploy client prints above the stage list. Empty clears it
         (the client falls back to the product name).
     #>
-    param([AllowEmptyString()][string]$Title)
+    param([AllowEmptyString()][string]$Title, [string]$WimName)
     $paths = Get-AppPxeBootLayoutPaths
-    if (-not (Test-Path -LiteralPath $paths.brandingDir)) { $null = New-Item -Path $paths.brandingDir -ItemType Directory -Force }
-    $path = Get-AppPxeBootDeployUiTitlePath
+    $path = Get-AppPxeBootDeployUiTitlePath -WimName $WimName
+    $dir = Split-Path -Parent $path
     $clean = ([string]$Title) -replace '[\r\n]', ' '
     $clean = $clean.Trim()
     if ($clean.Length -gt 60) { $clean = $clean.Substring(0, 60).Trim() }
     if ([string]::IsNullOrWhiteSpace($clean)) {
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
-        $served = Join-Path (Join-Path $paths.httpRoot 'deploy') 'deploy.title'
-        if (Test-Path -LiteralPath $served) { Remove-Item -LiteralPath $served -Force -ErrorAction SilentlyContinue }
-        Write-SidecarLog 'PXE boot: deploy header cleared'
+        if ($WimName) {
+            Remove-AppPxeBootWimBrandingDirIfEmpty -WimName $WimName
+        } else {
+            $served = Join-Path (Join-Path $paths.httpRoot 'deploy') 'deploy.title'
+            if (Test-Path -LiteralPath $served) { Remove-Item -LiteralPath $served -Force -ErrorAction SilentlyContinue }
+        }
+        Write-SidecarLog "PXE boot: deploy header cleared$(if ($WimName) { " for $WimName (inherits)" })"
     } else {
+        if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -Path $dir -ItemType Directory -Force }
         # CRLF and no trailing newline games: cmd's set /p reads the first line.
         [System.IO.File]::WriteAllText($path, $clean + "`r`n", (New-Object System.Text.UTF8Encoding $false))
-        Write-SidecarLog "PXE boot: deploy header set to '$clean'"
+        Write-SidecarLog "PXE boot: deploy header set to '$clean'$(if ($WimName) { " for $WimName" })"
     }
-    Get-AppPxeBootBrandingStatus
+    Get-AppPxeBootBrandingStatus -WimName $WimName
 }
 
 function Get-AppPxeBootWinPeBackgroundPath {
     # The WinPE wallpaper. WinPE shows %SystemRoot%\System32\winpe.jpg behind the
     # deploy client, so this file is injected as an overlay initrd - the imported boot
     # WIM is never modified (Craig, 2026-08-23: boot "image customisations").
-    Join-Path (Get-AppPxeBootLayoutPaths).brandingDir $script:AppPxeBootWinPeBackgroundName
+    param([string]$WimName)
+    Join-Path (Get-AppPxeBootBrandingDir -WimName $WimName) $script:AppPxeBootWinPeBackgroundName
 }
 
 function Get-AppPxeBootBundledDefaultBackgroundPath {
@@ -4045,27 +4164,32 @@ function Set-AppPxeBootBrandingImage {
         booting to a black desktop. Published as deploy-bg.bmp beside the client;
         the boot WIM is never modified.
     #>
-    param([Parameter(Mandatory)][string]$SourcePath)
+    param([Parameter(Mandatory)][string]$SourcePath, [string]$WimName)
     if (-not (Test-Path -LiteralPath $SourcePath)) { throw "PXE boot: picture not found - $SourcePath" }
     $ext = ([IO.Path]::GetExtension($SourcePath)).ToLowerInvariant()
     if ($ext -notin @('.jpg', '.jpeg', '.png', '.bmp')) {
         throw 'PXE boot: use a .jpg, .png or .bmp picture.'
     }
-    $paths = Get-AppPxeBootLayoutPaths
-    if (-not (Test-Path -LiteralPath $paths.brandingDir)) { $null = New-Item -Path $paths.brandingDir -ItemType Directory -Force }
-    $dest = Get-AppPxeBootWinPeBackgroundPath
+    $dest = Get-AppPxeBootWinPeBackgroundPath -WimName $WimName
+    $dir = Split-Path -Parent $dest
+    if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -Path $dir -ItemType Directory -Force }
     if (-not (Convert-AppPxeBootImageFile -Source $SourcePath -Destination $dest -Format 'jpeg')) {
         throw 'PXE boot: could not prepare the WinPE background (jpg conversion failed).'
     }
-    Write-SidecarLog "PXE boot: WinPE background set from $([IO.Path]::GetFileName($SourcePath))"
-    Get-AppPxeBootBrandingStatus
+    Write-SidecarLog "PXE boot: WinPE background set from $([IO.Path]::GetFileName($SourcePath))$(if ($WimName) { " for $WimName" })"
+    Get-AppPxeBootBrandingStatus -WimName $WimName
 }
 
 function Clear-AppPxeBootBrandingImage {
-    param()
+    param([string]$WimName)
     $paths = Get-AppPxeBootLayoutPaths
-    $p = Get-AppPxeBootWinPeBackgroundPath
+    $p = Get-AppPxeBootWinPeBackgroundPath -WimName $WimName
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+    if ($WimName) {
+        Remove-AppPxeBootWimBrandingDirIfEmpty -WimName $WimName
+        Write-SidecarLog "PXE boot: WinPE background for $WimName cleared (inherits)"
+        return (Get-AppPxeBootBrandingStatus -WimName $WimName)
+    }
     # Drop the served copies (current bmp + any legacy jpg).
     foreach ($servedName in @('deploy-bg.bmp', $script:AppPxeBootWinPeBackgroundName)) {
         $served = Join-Path (Join-Path $paths.httpRoot 'deploy') $servedName
@@ -4082,15 +4206,42 @@ function Clear-AppPxeBootBrandingImage {
 function Get-AppPxeBootBrandingStatus {
     # What the Boot Images panel shows for the boot WIM background: the picture that
     # will actually be served (imported, else the bundled default).
-    $bg = Get-AppPxeBootWinPeBackgroundSource
+    # -WimName: that boot image's EFFECTIVE branding (its own values over the global
+    # ones), plus `overrides` naming which of the three are its own.
+    param([string]$WimName)
+    if ($WimName) {
+        $global = Get-AppPxeBootBrandingStatus
+        $own = @{
+            title      = Test-Path -LiteralPath (Get-AppPxeBootDeployUiTitlePath -WimName $WimName)
+            colors     = Test-Path -LiteralPath (Get-AppPxeBootDeployUiCfgPath -WimName $WimName)
+            background = Test-Path -LiteralPath (Get-AppPxeBootWinPeBackgroundPath -WimName $WimName)
+        }
+        $mine = Get-AppPxeBootBrandingStatusFromDir -WimName $WimName
+        $out = @{} + $global
+        $out['wimName'] = $WimName
+        $out['overrides'] = $own
+        if ($own.title) { $out['deployTitle'] = $mine.deployTitle }
+        if ($own.colors) { $out['uiAccent'] = $mine.uiAccent; $out['uiPanel'] = $mine.uiPanel }
+        if ($own.background) { $out['winpeBackground'] = $mine.winpeBackground }
+        return $out
+    }
+    Get-AppPxeBootBrandingStatusFromDir
+}
+
+function Get-AppPxeBootBrandingStatusFromDir {
+    param([string]$WimName)
+    $bg = if ($WimName) {
+        $p = Get-AppPxeBootWinPeBackgroundPath -WimName $WimName
+        if (Test-Path -LiteralPath $p) { @{ path = $p; source = 'custom' } } else { @{ path = $null; source = 'none' } }
+    } else { Get-AppPxeBootWinPeBackgroundSource }
     $item = if ($bg.path -and (Test-Path -LiteralPath $bg.path)) { Get-Item -LiteralPath $bg.path } else { $null }
-    $titlePath = Get-AppPxeBootDeployUiTitlePath
+    $titlePath = Get-AppPxeBootDeployUiTitlePath -WimName $WimName
     $title = ''
     if (Test-Path -LiteralPath $titlePath) {
         try { $title = ([string](Get-Content -LiteralPath $titlePath -TotalCount 1 -ErrorAction Stop)).Trim() } catch { $title = '' }
     }
     $uiColors = @{ accent = ''; panel = '' }
-    $cfgPath = Get-AppPxeBootDeployUiCfgPath
+    $cfgPath = Get-AppPxeBootDeployUiCfgPath -WimName $WimName
     if (Test-Path -LiteralPath $cfgPath) {
         try {
             foreach ($line in @(Get-Content -LiteralPath $cfgPath -ErrorAction Stop)) {

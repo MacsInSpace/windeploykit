@@ -801,6 +801,10 @@ export interface PxeBootBrandingStatus {
   /** wdk-ui panel colours (RRGGBB, no #); blank = the panel's built-in scheme. */
   uiAccent?: string;
   uiPanel?: string;
+  /** Set when the status is for one boot image (wimName param). */
+  wimName?: string;
+  /** Which settings that boot image sets itself; the rest are inherited. */
+  overrides?: { title: boolean; colors: boolean; background: boolean };
 }
 
 /** One row of Caddy's HTTP access log - what a booting client fetched. */

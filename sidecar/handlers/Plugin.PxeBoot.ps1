@@ -530,6 +530,19 @@ function Handle-ClearPxeBootLogTail {
     Write-SidecarResponse -Id $Id -Data $data
 }
 
+function Update-AppPxeBootBrandingPublish {
+    # Republish so a change reaches the next boot without a service restart. A boot
+    # image's own branding also moves its menu entry's initrd lines (deploy/wim/<key>/),
+    # so that case rewrites the menu too.
+    param([string]$WimName)
+    try { Write-AppPxeBootWimOverlayRuntimeAssets -LanIp (Get-AppPxeBootLanIp) | Out-Null } catch { }
+    if ($WimName) {
+        try { Write-AppPxeBootMenuFiles | Out-Null } catch {
+            Write-SidecarLog "PXE boot: menu rewrite after branding change failed - $($_.Exception.Message)"
+        }
+    }
+}
+
 function Handle-SetPxeBootBrandingImage {
     <#
     .SYNOPSIS
@@ -539,24 +552,26 @@ function Handle-SetPxeBootBrandingImage {
     param([int]$Id, $Params)
     $sourcePath = [string](Get-AppSidecarParam -Params $Params -Name 'sourcePath')
     if ([string]::IsNullOrWhiteSpace($sourcePath)) { throw 'SetPxeBootBrandingImage: sourcePath required.' }
-    $data = Set-AppPxeBootBrandingImage -SourcePath $sourcePath
-    # Republish so it reaches the next boot without a service restart.
-    try { Write-AppPxeBootWimOverlayRuntimeAssets -LanIp (Get-AppPxeBootLanIp) | Out-Null } catch { }
+    $wimName = [string](Get-AppSidecarParam -Params $Params -Name 'wimName')
+    $data = Set-AppPxeBootBrandingImage -SourcePath $sourcePath -WimName $wimName
+    Update-AppPxeBootBrandingPublish -WimName $wimName
     Write-SidecarResponse -Id $Id -Data $data
 }
 
 function Handle-ClearPxeBootBrandingImage {
     param([int]$Id, $Params)
-    $data = Clear-AppPxeBootBrandingImage
-    try { Write-AppPxeBootWimOverlayRuntimeAssets -LanIp (Get-AppPxeBootLanIp) | Out-Null } catch { }
+    $wimName = [string](Get-AppSidecarParam -Params $Params -Name 'wimName')
+    $data = Clear-AppPxeBootBrandingImage -WimName $wimName
+    Update-AppPxeBootBrandingPublish -WimName $wimName
     Write-SidecarResponse -Id $Id -Data $data
 }
 
 function Handle-SetPxeBootDeployUiTitle {
     param([int]$Id, $Params)
     $title = [string](Get-AppSidecarParam -Params $Params -Name 'title')
-    $data = Set-AppPxeBootDeployUiTitle -Title $title
-    try { Write-AppPxeBootWimOverlayRuntimeAssets -LanIp (Get-AppPxeBootLanIp) | Out-Null } catch { }
+    $wimName = [string](Get-AppSidecarParam -Params $Params -Name 'wimName')
+    $data = Set-AppPxeBootDeployUiTitle -Title $title -WimName $wimName
+    Update-AppPxeBootBrandingPublish -WimName $wimName
     Write-SidecarResponse -Id $Id -Data $data
 }
 
@@ -564,8 +579,9 @@ function Handle-SetPxeBootDeployUiColors {
     param([int]$Id, $Params)
     $accent = [string](Get-AppSidecarParam -Params $Params -Name 'accent')
     $panel = [string](Get-AppSidecarParam -Params $Params -Name 'panel')
-    $data = Set-AppPxeBootDeployUiColors -Accent $accent -Panel $panel
-    try { Write-AppPxeBootWimOverlayRuntimeAssets -LanIp (Get-AppPxeBootLanIp) | Out-Null } catch { }
+    $wimName = [string](Get-AppSidecarParam -Params $Params -Name 'wimName')
+    $data = Set-AppPxeBootDeployUiColors -Accent $accent -Panel $panel -WimName $wimName
+    Update-AppPxeBootBrandingPublish -WimName $wimName
     Write-SidecarResponse -Id $Id -Data $data
 }
 
@@ -576,7 +592,8 @@ function Handle-GetPxeBootHttpAccessTail {
 
 function Handle-GetPxeBootBrandingStatus {
     param([int]$Id, $Params)
-    Write-SidecarResponse -Id $Id -Data (Get-AppPxeBootBrandingStatus)
+    $wimName = [string](Get-AppSidecarParam -Params $Params -Name 'wimName')
+    Write-SidecarResponse -Id $Id -Data (Get-AppPxeBootBrandingStatus -WimName $wimName)
 }
 
 function Handle-ListPxeBootInstallImages {
