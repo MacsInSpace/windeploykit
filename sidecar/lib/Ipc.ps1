@@ -443,6 +443,13 @@ function Write-SidecarIpcComplete {
     # seconds and the user thinks there is a problem"). Both are logged even with Debug
     # OFF - a panel that made someone wait is exactly what you want in the log.
     $slow = if ($ElapsedMs -ge 3000) { ' SLOW' } elseif ($ElapsedMs -ge 1000) { ' slow' } else { '' }
+    # Developer trace: WDK_IPC_TRACE=1 at launch logs every call with its time, polls
+    # included, whatever the Debug setting the frontend pushes says. For "why did this
+    # panel take 8 seconds" (Craig, 2026-11-19) - the queue is the usual answer.
+    if ($env:WDK_IPC_TRACE -eq '1') {
+        Write-SidecarLog "IPC: $Cmd ($Id) $Outcome +${ElapsedMs}ms$slow" -Flush
+        return
+    }
     if ($Outcome -eq 'ok' -and (Test-AppSidecarIpcPollCommand -Cmd $Cmd) -and -not $slow) { return }
     if (-not (Test-AppSidecarVerboseLogging) -and $Outcome -ne 'error' -and -not $slow) { return }
     Write-SidecarLog "IPC: $Cmd ($Id) $Outcome +${ElapsedMs}ms$slow" -Flush

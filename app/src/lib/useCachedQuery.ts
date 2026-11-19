@@ -94,10 +94,18 @@ export function useCachedQuery<T>(
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
 
+  // ttlMs <= 0 means "never fresh": with fetchedAt in the deps, every completed fetch
+  // re-ran this effect and fetched again - a back-to-back loop of ~420 ms config reads
+  // that held the single-threaded sidecar ~85% busy while Netboot, Boot Images or Task
+  // Sequences was open, so every other panel queued behind it (trace, 2026-11-19).
+  // A never-fresh query fetches once per mount here; pollMs keeps it live after that.
+  const kickedKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!enabled) return;
     const current = getCached<T>(key);
     if (isFresh(current, ttlMs)) return;
+    if (ttlMs <= 0 && kickedKeyRef.current === key) return;
+    kickedKeyRef.current = key;
     if (current?.status === "pending") return;
     if (
       current?.status === "error" &&
