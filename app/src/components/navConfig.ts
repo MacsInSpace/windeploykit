@@ -37,7 +37,6 @@ export const NAV_TREE: NavNode[] = [
       { id: "boot-images", label: "Boot Images", icon: "boot-images" },
       { id: "operating-systems", label: "Operating Systems", icon: "operating-systems" },
       { id: "out-of-box-drivers", label: "Out-of-Box Drivers", icon: "out-of-box-drivers" },
-      { id: "applications", label: "Applications", icon: "applications" },
       { id: "task-sequences", label: "Task Sequences", icon: "task-sequences" },
       { id: "monitoring", label: "Monitoring", icon: "monitoring", servicesRequired: true },
       {
@@ -45,8 +44,6 @@ export const NAV_TREE: NavNode[] = [
         label: "Advanced Configuration",
         icon: "advanced",
         children: [
-          { id: "site-profile", label: "Site Profile", icon: "site-profile" },
-          { id: "transfers", label: "Transfers", icon: "transfers" },
           { id: "tools", label: "Tools", icon: "tools" },
           { id: "logs", label: "Sidecar Log", icon: "logs" },
         ],

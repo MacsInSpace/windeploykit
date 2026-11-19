@@ -1167,9 +1167,10 @@ function Add-AppAria2ManagedDownload {
             -ExpectedHash $ExpectedHash `
             -ExpectedHashAlgorithm $ExpectedHashAlgorithm
     }
-    if (-not (Test-AppAria2DaemonRunning)) {
-        throw 'aria2: daemon is not running - start the daemon for torrent/magnet downloads, or use an HTTP driver pack from Tracker.'
-    }
+    # The daemon is plumbing, not something to operate (Craig, 2026-11-19: "It all comes
+    # down behind the scenes anyway"). The Transfers node that held Start daemon is gone,
+    # so a download that needs aria2 starts it.
+    Start-AppAria2DaemonIfNeeded
     $plan = New-AppAria2DownloadPlan `
         -AssetKind $AssetKind `
         -ModelAlias $ModelAlias `

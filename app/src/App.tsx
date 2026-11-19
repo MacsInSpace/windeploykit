@@ -17,7 +17,6 @@ import { BootImagesPanel } from "./panels/BootImagesPanel";
 import { TaskSequencesPanel } from "./panels/TaskSequencesPanel";
 import { OperatingSystemsPanel } from "./panels/OperatingSystemsPanel";
 import { OutOfBoxDriversPanel } from "./panels/OutOfBoxDriversPanel";
-import { TransfersPanel } from "./panels/TransfersPanel";
 import { DeploymentSharePanel } from "./panels/DeploymentSharePanel";
 import { SidecarLogPanel } from "./panels/SidecarLogPanel";
 import { ToolsPanel } from "./panels/ToolsPanel";
@@ -69,8 +68,6 @@ function renderPanel(id: string) {
       return <NetbootPanel />;
     case "monitoring":
       return <MonitoringPanel />;
-    case "transfers":
-      return <TransfersPanel />;
     case "logs":
       return <SidecarLogPanel />;
     case "tools":
@@ -80,7 +77,7 @@ function renderPanel(id: string) {
   }
 }
 
-/** Placeholder for nodes with no panel yet (Applications, Site Profile). */
+/** Placeholder for a node with no panel yet. */
 function NotBuiltYet({ id }: { id: string }) {
   const label = findNavNode(id)?.label ?? id;
   return (

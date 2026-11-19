@@ -854,6 +854,26 @@ function Start-AppAria2Daemon {
     return @{ ok = $true; pid = $proc.Id; rpcPort = $rpcPort }
 }
 
+function Start-AppAria2DaemonIfNeeded {
+    <#
+        Start aria2c when it is not running and wait until its RPC answers, so the
+        caller's next RPC (addUri / addTorrent) does not race the listener. Start-
+        AppAria2Daemon only waits 400 ms for the process, not for the port.
+    #>
+    if (Test-AppAria2DaemonRunning) { return }
+    Start-AppAria2Daemon | Out-Null
+    $deadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            Invoke-AppAria2Rpc -Method 'aria2.getVersion' | Out-Null
+            return
+        } catch {
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    throw 'aria2: the download engine started but did not answer within 5 s - see aria2.log in the plug-in store.'
+}
+
 function Get-AppAria2RpcErrorMessage {
     param($Response)
     $err = Get-AppAria2JsonProp -Item $Response -Name 'error'

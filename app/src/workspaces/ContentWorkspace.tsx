@@ -4,8 +4,9 @@ import { readFile } from "@tauri-apps/plugin-fs";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import { DataTable, type DataTableColumn } from "../components/DataTable";
+import { Modal } from "../components/Modal";
 import { PanelShell } from "../components/PanelShell";
-import { SEP, type MenuItem } from "../components/ContextMenu";
+import { type MenuItem } from "../components/ContextMenu";
 import { useConsoleActions, type ConsoleNodeActions } from "../state/consoleActions";
 import { getConfiguredDownloadBaseDir } from "../lib/downloadPath";
 import {
@@ -19,7 +20,6 @@ import type {
   AcerSccmCatalogHarvestResponse,
   Aria2DownloadRow,
   Aria2DownloadsPayload,
-  Aria2ExtensionRoute,
   Aria2PluginConfig,
   Aria2TrackerCatalog,
   Aria2TrackerDriverRow,
@@ -37,7 +37,7 @@ import { toast } from "../state/toastStore";
 
 const POLL_MS = 2000;
 
-type TabId = "images" | "drivers" | "add" | "settings";
+type TabId = "images" | "drivers";
 type AssetKind = "auto" | "iso" | "wim" | "driver" | "other";
 type DriversView = "acer" | "lenovo" | "dell" | "hp" | "microsoft";
 
@@ -156,11 +156,6 @@ function isHttpUrl(url?: string | null): boolean {
   return Boolean(url && /^https?:\/\//i.test(url.trim()));
 }
 
-function driverDownloadNeedsAria2(row: Aria2TrackerDriverRow): boolean {
-  if (row.magnet) return true;
-  return !isHttpUrl(row.uri);
-}
-
 function driverTrackerRowKey(row: Aria2TrackerDriverRow): string {
   return `${row.vendor}|${row.folder}`;
 }
@@ -183,7 +178,7 @@ function isDirectDriverHttpDownload(params: {
  * Content acquisition. Mounted three ways, one per MDT node:
  *   tabs=["drivers"]           -> Out-of-Box Drivers
  *   tabs=["images"]            -> Operating Systems
- *   default (all)              -> Transfers
+ *   default                    -> both (no node uses it)
  */
 export function ContentWorkspace({
   tabs,
@@ -192,7 +187,7 @@ export function ContentWorkspace({
   tabs?: readonly TabId[];
   title?: string;
 } = {}) {
-  const visibleTabs: readonly TabId[] = tabs ?? (["images", "drivers", "add", "settings"] as const);
+  const visibleTabs: readonly TabId[] = tabs ?? (["images", "drivers"] as const);
   const [tab, setTab] = useState<TabId>(visibleTabs[0] ?? "images");
   const [config, setConfig] = useState<Aria2PluginConfig | null>(null);
   const [downloads, setDownloads] = useState<Aria2DownloadsPayload | null>(null);
@@ -200,13 +195,12 @@ export function ContentWorkspace({
   const [uriInput, setUriInput] = useState("");
   const [assetKind, setAssetKind] = useState<AssetKind>("auto");
   const [modelAlias, setModelAlias] = useState("");
-  const [extensionRoutes, setExtensionRoutes] = useState<Aria2ExtensionRoute[]>([]);
   const [imagesFilter, setImagesFilter] = useState("");
   const [driversFilter, setDriversFilter] = useState("");
   const [driversView, setDriversView] = useState<DriversView>("acer");
-  const [loadingConfig, setLoadingConfig] = useState(false);
-  const [daemonBusy, setDaemonBusy] = useState(false);
-  const [installBusy, setInstallBusy] = useState(false);
+  const [, setLoadingConfig] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [, setInstallBusy] = useState(false);
   const [adding, setAdding] = useState(false);
   // Active direct pack downloads, keyed by row key ({0,0} = connecting). Several
   // can run at once - each has its own sidecar runspace. A failed entry stays,
@@ -241,7 +235,6 @@ export function ContentWorkspace({
         await aria2SidecarParams(),
       );
       setConfig(data);
-      setExtensionRoutes(data.extensionRoutes ?? []);
     } catch (e) {
       toast.error("aria2", e instanceof Error ? e.message : String(e));
     } finally {
@@ -358,7 +351,7 @@ export function ContentWorkspace({
         );
         setLinuxNetboot(data ?? null);
         if (data?.queued) {
-          toast.info("Linux installers", `${data.fileName ?? "ISO"} is downloading - see Transfers. The menu entry appears when it lands.`);
+          toast.info("Linux installers", `${data.fileName ?? "ISO"} is downloading - progress shows under Transfers below. The menu entry appears when it lands.`);
           void refreshDownloads();
         } else {
           toast.success(
@@ -726,54 +719,6 @@ export function ContentWorkspace({
     };
   }, [config?.daemonRunning, refreshDownloads]);
 
-  const startDaemon = useCallback(async () => {
-    setDaemonBusy(true);
-    try {
-      if (!config?.binary?.ready) {
-        await sidecar.invoke("EnsureAria2Binary", await aria2SidecarParams());
-        await loadConfig();
-      }
-      await sidecar.invoke("StartAria2Daemon", await aria2SidecarParams());
-      toast.success("aria2", "Daemon started.");
-      await loadConfig();
-      await refreshDownloads();
-    } catch (e) {
-      toast.error("aria2 start", e instanceof Error ? e.message : String(e));
-    } finally {
-      setDaemonBusy(false);
-    }
-  }, [config?.binary?.ready, loadConfig, refreshDownloads]);
-
-  const stopDaemon = useCallback(async () => {
-    setDaemonBusy(true);
-    try {
-      await sidecar.invoke("StopAria2Daemon");
-      setDownloads(null);
-      toast.success("aria2", "Daemon stopped.");
-      await loadConfig();
-    } catch (e) {
-      toast.error("aria2 stop", e instanceof Error ? e.message : String(e));
-    } finally {
-      setDaemonBusy(false);
-    }
-  }, [loadConfig]);
-
-  const saveSettings = useCallback(async () => {
-    setLoadingConfig(true);
-    try {
-      const data = await sidecar.invoke<Aria2PluginConfig>(
-        "SetAria2PluginConfig",
-        await aria2SidecarParams({ extensionRoutes }),
-      );
-      setConfig(data);
-      toast.success("aria2", "Settings saved.");
-    } catch (e) {
-      toast.error("aria2 save", e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoadingConfig(false);
-    }
-  }, [extensionRoutes]);
-
   const queueDownload = useCallback(
     async (
       params: {
@@ -840,9 +785,11 @@ export function ContentWorkspace({
             toast.info("Driver pack", `${result.fileName ?? "Download"} started.`);
           }
         } else {
-          toast.success("aria2", "Download queued - progress shows under OS images.");
+          toast.success("Download", "Queued - progress shows under OS images.");
+          setAddOpen(false);
+          // The sidecar starts aria2 on demand; reload config so polling begins.
+          await loadConfig();
           await refreshDownloads();
-          setTab("images");
         }
       } catch (e) {
         if (directDriver && progress) {
@@ -857,7 +804,7 @@ export function ContentWorkspace({
         setAdding(false);
       }
     },
-    [refreshDownloads],
+    [loadConfig, refreshDownloads],
   );
 
   const addUri = useCallback(async () => {
@@ -958,14 +905,6 @@ export function ContentWorkspace({
     },
     [refreshDownloads],
   );
-
-  const openDownloadFolder = useCallback(async () => {
-    try {
-      await sidecar.invoke("OpenAria2DownloadFolder", await aria2SidecarParams());
-    } catch (e) {
-      toast.error("aria2", e instanceof Error ? e.message : String(e));
-    }
-  }, []);
 
   const transferColumns: DataTableColumn<Aria2DownloadRow>[] = useMemo(
     () => [
@@ -1161,7 +1100,7 @@ export function ContentWorkspace({
   }, [downloads]);
 
   // Transfers live with their content: image-kind transfers under OS images, everything
-  // else (manual/other adds) under Add. Driver packs download directly and never appear.
+  // else (manual/other adds) in the Add Download dialog. Driver packs download directly and never appear.
   const imageTransfers = useMemo(
     () => tableRows.filter((r) => r.assetKind === "wim" || r.assetKind === "iso"),
     [tableRows],
@@ -1170,10 +1109,6 @@ export function ContentWorkspace({
     () => tableRows.filter((r) => !(r.assetKind === "wim" || r.assetKind === "iso")),
     [tableRows],
   );
-  // With no catalog tab mounted (the Transfers node), there is nowhere else for
-  // image transfers to appear - so list everything here.
-  const showsCatalogs = visibleTabs.includes("images") || visibleTabs.includes("drivers");
-  const listedTransfers = showsCatalogs ? otherTransfers : tableRows;
   /** Live transfer for a catalog row - matched by the catalogRowId the job store
    * records at add time. (Name equality never matched: aria2 row names are file
    * paths / torrent info names, not the manifest display string.) */
@@ -1281,7 +1216,7 @@ export function ContentWorkspace({
               {r.kind === "iso"
                 ? r.ready
                   ? `on the PXE menu - ${r.isoFileName ?? "ISO"} (${formatBytes(r.sizeBytes)}) in the library`
-                  : "not fetched - Add downloads the installer ISO (a few GB) into the library through Transfers"
+                  : "not fetched - Add downloads the installer ISO (a few GB) into the library"
                 : r.ready
                   ? `on the PXE menu - netboot d-i ${r.diVersion || "current"}, ${formatBytes(r.sizeBytes)} in the store`
                   : "not fetched - Add downloads the kernel and initrd from the mirror"}
@@ -1312,7 +1247,7 @@ export function ContentWorkspace({
                   ? "Remove the ISO from the library and the menu entry"
                   : "Remove the netboot files and the menu entry"
                 : r.kind === "iso"
-                  ? "Download the current installer ISO into the library (progress under Transfers); the menu entry appears when it lands"
+                  ? "Download the current installer ISO into the library (progress shows below); the menu entry appears when it lands"
                   : "Fetch the current netboot kernel and initrd (about 95 MB) and add the menu entry"
             }
             onClick={() => void (r.ready ? removeLinuxNetboot(r) : addLinuxNetboot(r))}
@@ -1466,7 +1401,7 @@ export function ContentWorkspace({
             <button
               type="button"
               className="table-action"
-              disabled={!config?.daemonRunning || adding || !r.downloadable}
+              disabled={adding || !r.downloadable}
               onClick={() => void downloadOemRow(r)}
             >
               Download
@@ -1475,7 +1410,7 @@ export function ContentWorkspace({
         },
       },
     ],
-    [adding, config?.daemonRunning, downloadOemRow, findImageTransfer],
+    [adding, downloadOemRow, findImageTransfer],
   );
 
   const vendorDriverColumns: DataTableColumn<Aria2TrackerDriverRow>[] = useMemo(
@@ -1593,11 +1528,7 @@ export function ContentWorkspace({
             <button
               type="button"
               className="table-action"
-              disabled={
-                adding ||
-                !r.downloadable ||
-                (driverDownloadNeedsAria2(r) && !config?.daemonRunning)
-              }
+              disabled={adding || !r.downloadable}
               onClick={() => void downloadTrackerRow(r)}
               title={
                 entry?.failed
@@ -1613,7 +1544,7 @@ export function ContentWorkspace({
         },
       },
     ],
-    [adding, config?.daemonRunning, downloadTrackerRow, driverDownloads],
+    [adding, downloadTrackerRow, driverDownloads],
   );
 
   const acerDriverColumns: DataTableColumn<Aria2TrackerDriverRow>[] = useMemo(
@@ -1672,32 +1603,16 @@ export function ContentWorkspace({
     [vendorDriverColumns],
   );
 
-  const updateRoute = (index: number, patch: Partial<Aria2ExtensionRoute>) => {
-    setExtensionRoutes((prev) => prev.map((r, i) => (i === index ? { ...r, ...patch } : r)));
-  };
-
-  // Verbs go to the console shell, not to a panel header. Daemon lifecycle and
-  // the download folder belong to Transfers - the catalog panels only queue
-  // work; the vendor catalog refresh belongs to Out-of-Box Drivers.
+  // Verbs go to the console shell, not to a panel header. The catalog panels
+  // queue work (aria2 starts on demand in the sidecar); Add Download... is the
+  // manual URL / magnet / .torrent add that used to live under Transfers. The
+  // vendor catalog refresh belongs to Out-of-Box Drivers.
+  const showsImages = visibleTabs.includes("images");
   const showsDrivers = visibleTabs.includes("drivers");
-  const daemonRunning = Boolean(config?.daemonRunning);
-  const binaryReady = Boolean(config?.binary?.ready);
-  const binaryInstalling = Boolean(config?.binary?.installing);
   const consoleActions = useMemo<ConsoleNodeActions>(() => {
     const items: MenuItem[] = [];
-    if (!showsCatalogs) {
-      if (daemonRunning) {
-        items.push({ label: "Stop Daemon", disabled: daemonBusy, onSelect: () => void stopDaemon() });
-      } else if (binaryReady) {
-        items.push({ label: "Start Daemon", disabled: daemonBusy, onSelect: () => void startDaemon() });
-      } else {
-        items.push({
-          label: installBusy || binaryInstalling ? "Installing aria2..." : "Install aria2",
-          disabled: installBusy || binaryInstalling,
-          onSelect: () => void ensureBinary(),
-        });
-      }
-      items.push(SEP, { label: "Open Download Folder", onSelect: () => void openDownloadFolder() });
+    if (showsImages) {
+      items.push({ label: "Add Download...", disabled: adding, onSelect: () => setAddOpen(true) });
     }
     if (showsDrivers) {
       items.push({
@@ -1707,27 +1622,12 @@ export function ContentWorkspace({
       });
     }
     return { items, refresh: () => void loadConfig() };
-  }, [
-    showsCatalogs,
-    showsDrivers,
-    daemonRunning,
-    binaryReady,
-    binaryInstalling,
-    daemonBusy,
-    installBusy,
-    catalogRefreshBusy,
-    stopDaemon,
-    startDaemon,
-    ensureBinary,
-    openDownloadFolder,
-    refreshVendorCatalogs,
-    loadConfig,
-  ]);
+  }, [showsImages, showsDrivers, adding, catalogRefreshBusy, refreshVendorCatalogs, loadConfig]);
   useConsoleActions(consoleActions);
 
   return (
     <PanelShell
-      title={title ?? "Transfers"}
+      title={title ?? "Content"}
     >
       <div className="flex flex-col gap-0 text-[12px] min-h-0 flex-1" style={{ color: "var(--text)" }}>
         {visibleTabs.length > 1 && (
@@ -1738,121 +1638,13 @@ export function ContentWorkspace({
                 ? "OS images"
                 : id === "drivers"
                   ? "Drivers"
-                  : id === "add"
-                    ? showsCatalogs
-                      ? "Add"
-                      : "Transfers"
-                    : "Settings"}
+                  : id}
             </button>
           ))}
         </div>
         )}
 
         <div className="flex flex-col gap-4 p-4 flex-1 min-h-0 overflow-auto">
-          {tab === "add" && (
-            <section className="flex flex-col gap-3 max-w-[40rem]">
-              <div className="flex flex-wrap gap-2 items-center">
-                <label className="text-[10px] uppercase cond" style={{ color: "var(--text3)" }}>
-                  Kind
-                </label>
-                <select
-                  className="input-box text-[11px]"
-                  value={assetKind}
-                  disabled={!config?.daemonRunning || adding}
-                  onChange={(e) => setAssetKind(e.target.value as AssetKind)}
-                >
-                  <option value="auto">Auto (from URL / extension)</option>
-                  <option value="iso">ISO -&gt; http/iso</option>
-                  <option value="wim">WIM -&gt; http/wim</option>
-                  <option value="driver">Driver pack -&gt; Drivers store</option>
-                  <option value="other">Other (Settings download folder)</option>
-                </select>
-              </div>
-              {(assetKind === "driver" || assetKind === "auto") && (
-                <div className="flex flex-wrap gap-2 items-center">
-                  <label className="text-[10px] uppercase cond w-full" style={{ color: "var(--text3)" }}>
-                    Model alias (drivers - e.g. P414-53)
-                  </label>
-                  <div className="input-box flex-1 min-w-[12rem]">
-                    <input
-                      className="text-[11px] w-full"
-                      value={modelAlias}
-                      onChange={(e) => setModelAlias(e.target.value)}
-                      placeholder="WMI alias or folder name"
-                      disabled={!config?.daemonRunning || adding}
-                    />
-                  </div>
-                </div>
-              )}
-              <div className="flex flex-wrap gap-2 items-center">
-                <div className="input-box flex-1 min-w-[16rem]">
-                  <input
-                    className="text-[11px] w-full"
-                    value={uriInput}
-                    onChange={(e) => setUriInput(e.target.value)}
-                    placeholder="magnet:?... or https://..."
-                    disabled={!config?.daemonRunning || adding}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") void addUri();
-                    }}
-                  />
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!config?.daemonRunning || adding}
-                  onClick={() => void addUri()}
-                >
-                  Add URL
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={!config?.daemonRunning || adding}
-                  onClick={() => void addTorrentFile()}
-                >
-                  Add .torrent...
-                </button>
-              </div>
-              <div
-                className="text-[10.5px] flex flex-wrap items-center gap-1"
-                style={{ color: "var(--text3)" }}
-                title={imageRootPreview}
-              >
-                <span>Downloading to -&gt;</span>
-                <span className="mono" style={{ color: "var(--text2)" }}>
-                  {imageRootPreview || "(resolving...)"}
-                </span>
-                {imageFreeBytes != null && (
-                  <span
-                    style={{
-                      color:
-                        imageFreeBytes < 5 * 1024 * 1024 * 1024
-                          ? "var(--amber)"
-                          : "var(--text3)",
-                    }}
-                  >
-                    ({formatBytes(imageFreeBytes)} free)
-                  </span>
-                )}
-              </div>
-              {listedTransfers.length > 0 ? (
-                <div className="mt-2">
-                  {showsCatalogs && (
-                    <h3 className="mono mb-2 text-[10px] font-medium uppercase tracking-wider" style={{ color: "var(--text3)" }}>
-                      Transfers ({listedTransfers.length})
-                    </h3>
-                  )}
-                  <DataTable columns={transferColumns} rows={listedTransfers} rowKey={(r) => r.gid} />
-                </div>
-              ) : !showsCatalogs ? (
-                <p className="mt-2 text-[11px]" style={{ color: "var(--text3)" }}>
-                  No transfers running.
-                </p>
-              ) : null}
-            </section>
-          )}
-
           {tab === "images" && (
             <section className="flex flex-col gap-2 flex-1 min-h-0">
               <div className="flex flex-col gap-1">
@@ -2051,57 +1843,112 @@ export function ContentWorkspace({
             </section>
           )}
 
-          {tab === "settings" && (
-            <section className="flex flex-col gap-4 max-w-[48rem]">
-              <div>
-                <h3 className="cond text-[10px] font-semibold uppercase mb-2" style={{ color: "var(--text3)" }}>
-                  Extension routes
-                </h3>
-                <p className="mb-2 text-[11px]" style={{ color: "var(--text2)" }}>
-                  First match wins - maps file extensions to asset kinds for auto-detect on Add.
-                </p>
-                <div className="flex flex-col gap-2">
-                  {extensionRoutes.map((route, i) => (
-                    <div key={`${route.ext}-${i}`} className="flex flex-wrap gap-2 items-center border p-2 rounded">
-                      <input
-                        className="input-box text-[11px] w-16"
-                        value={route.ext}
-                        onChange={(e) => updateRoute(i, { ext: e.target.value })}
-                      />
-                      <select
-                        className="input-box text-[11px]"
-                        value={route.assetKind}
-                        onChange={(e) => updateRoute(i, { assetKind: e.target.value })}
-                      >
-                        <option value="iso">iso</option>
-                        <option value="wim">wim</option>
-                        <option value="driver">driver</option>
-                        <option value="other">other</option>
-                      </select>
-                    </div>
-                  ))}
+        </div>
+      </div>
+      <Modal
+        open={addOpen}
+        title="Add download"
+        subtitle="A magnet link, a torrent URL or file, or a direct HTTP(S) URL"
+        width={620}
+        lock={adding}
+        onClose={() => setAddOpen(false)}
+      >
+        <div className="flex flex-col gap-3 text-[12px]" style={{ color: "var(--text)" }}>
+              <div className="flex flex-wrap gap-2 items-center">
+                <label className="text-[10px] uppercase cond" style={{ color: "var(--text3)" }}>
+                  Kind
+                </label>
+                <select
+                  className="input-box text-[11px]"
+                  value={assetKind}
+                  disabled={adding}
+                  onChange={(e) => setAssetKind(e.target.value as AssetKind)}
+                >
+                  <option value="auto">Auto (from URL / extension)</option>
+                  <option value="iso">ISO -&gt; http/iso</option>
+                  <option value="wim">WIM -&gt; http/wim</option>
+                  <option value="driver">Driver pack -&gt; Drivers store</option>
+                  <option value="other">Other (Settings download folder)</option>
+                </select>
+              </div>
+              {(assetKind === "driver" || assetKind === "auto") && (
+                <div className="flex flex-wrap gap-2 items-center">
+                  <label className="text-[10px] uppercase cond w-full" style={{ color: "var(--text3)" }}>
+                    Model alias (drivers - e.g. P414-53)
+                  </label>
+                  <div className="input-box flex-1 min-w-[12rem]">
+                    <input
+                      className="text-[11px] w-full"
+                      value={modelAlias}
+                      onChange={(e) => setModelAlias(e.target.value)}
+                      placeholder="WMI alias or folder name"
+                      disabled={adding}
+                    />
+                  </div>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2 items-center">
+                <div className="input-box flex-1 min-w-[16rem]">
+                  <input
+                    className="text-[11px] w-full"
+                    value={uriInput}
+                    onChange={(e) => setUriInput(e.target.value)}
+                    placeholder="magnet:?... or https://..."
+                    disabled={adding}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void addUri();
+                    }}
+                  />
                 </div>
                 <button
                   type="button"
-                  className="btn mt-2"
-                  onClick={() =>
-                    setExtensionRoutes((prev) => [
-                      ...prev,
-                      { ext: ".zip", assetKind: "other", usePxeStaging: false, dir: null },
-                    ])
-                  }
+                  className="btn btn-primary"
+                  disabled={adding}
+                  onClick={() => void addUri()}
                 >
-                  Add route
+                  Add URL
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={adding}
+                  onClick={() => void addTorrentFile()}
+                >
+                  Add .torrent...
                 </button>
               </div>
-
-              <button type="button" className="btn btn-primary self-start" disabled={loadingConfig} onClick={() => void saveSettings()}>
-                Save settings
-              </button>
-            </section>
-          )}
+              <div
+                className="text-[10.5px] flex flex-wrap items-center gap-1"
+                style={{ color: "var(--text3)" }}
+                title={imageRootPreview}
+              >
+                <span>Downloading to -&gt;</span>
+                <span className="mono" style={{ color: "var(--text2)" }}>
+                  {imageRootPreview || "(resolving...)"}
+                </span>
+                {imageFreeBytes != null && (
+                  <span
+                    style={{
+                      color:
+                        imageFreeBytes < 5 * 1024 * 1024 * 1024
+                          ? "var(--amber)"
+                          : "var(--text3)",
+                    }}
+                  >
+                    ({formatBytes(imageFreeBytes)} free)
+                  </span>
+                )}
+              </div>
+              {otherTransfers.length > 0 ? (
+                <div className="mt-2">
+                  <h3 className="mono mb-2 text-[10px] font-medium uppercase tracking-wider" style={{ color: "var(--text3)" }}>
+                    Other transfers ({otherTransfers.length})
+                  </h3>
+                  <DataTable columns={transferColumns} rows={otherTransfers} rowKey={(r) => r.gid} />
+                </div>
+              ) : null}
         </div>
-      </div>
+      </Modal>
     </PanelShell>
   );
 }
