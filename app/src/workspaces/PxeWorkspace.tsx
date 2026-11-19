@@ -535,10 +535,9 @@ const PXE_HOST_FIELD_LABELS: Record<keyof PxeHostFormSnapshot, string> = {
   tftpd64Path: "Tftpd64 path",
 };
 
-/** One line of the Netboot Services block: name, what it serves, state, switch. */
-function ServiceRow({
+/** A Netboot service block's header: name ........ switch  state. */
+function ServiceHeader({
   label,
-  detail,
   running,
   checked,
   runningText = "running",
@@ -549,7 +548,6 @@ function ServiceRow({
   onToggle,
 }: {
   label: string;
-  detail: string;
   running: boolean;
   /** Switch position when it differs from `running` (SMB: enabled vs shared). */
   checked?: boolean;
@@ -561,26 +559,11 @@ function ServiceRow({
   onToggle: (on: boolean) => void;
 }) {
   return (
-    <label
-      className="flex items-center gap-3 border-t px-1 py-1.5 first:border-t-0"
-      style={{ borderColor: dirty ? "var(--amber)" : "var(--border)" }}
-      title={title}
-    >
-      <span className="w-20 shrink-0 text-[12px] font-medium" style={{ color: "var(--text)" }}>
+    <label className="netboot-service-head" title={title}>
+      <span className="text-[12.5px] font-medium" style={{ color: dirty ? "var(--amber)" : "var(--text)" }}>
         {label}
       </span>
-      <span className="mono min-w-0 flex-1 truncate text-[10px]" style={{ color: "var(--text3)" }}>
-        {detail}
-      </span>
-      <span
-        className="badge shrink-0"
-        style={{
-          color: running ? "var(--green)" : "var(--text3)",
-          borderColor: running ? "var(--green-dim)" : "var(--border)",
-        }}
-      >
-        {running ? runningText : stoppedText}
-      </span>
+      <span className="netboot-leader" aria-hidden />
       <input
         type="checkbox"
         checked={checked ?? running}
@@ -588,6 +571,9 @@ function ServiceRow({
         title={`Start or stop ${label}`}
         onChange={(e) => onToggle(e.target.checked)}
       />
+      <span className="mono w-16 text-[10.5px]" style={{ color: running ? "var(--green)" : "var(--text3)" }}>
+        {running ? runningText : stoppedText}
+      </span>
     </label>
   );
 }
@@ -2342,28 +2328,13 @@ export function PxeWorkspace({
                   </p>
                 )}
 
-                {/* One column (Craig, 2026-11-19): the services and their switches first, then
-                    one block per service holding its own settings and its own errors. */}
+                {/* One outlined block per service, apart from the others (Craig, 2026-11-19):
+                    name ...... switch  state, then that service's options under it. */}
                 <div className="flex max-w-[44rem] flex-col gap-3">
                   <div className="netboot-block">
-                    <h4 className="netboot-block-title">Services</h4>
-                    <div className="flex flex-col">
-                      <ServiceRow label="TFTP" detail={`Port 69 | ${bootFileName}${status?.platform === "macos" && !status?.tftpRunning ? (status?.macOsAdminCredentialCached ? " | admin cached" : status?.localMachineCredentialConfigured ? " | saved in Credentials" : " | admin for port 69") : ""}`}
-                        running={!!status?.tftpRunning} disabled={busy || loading} onToggle={(on) => void toggleTftp(on)} />
-                      <ServiceRow label="HTTP" detail={`Port ${httpPort.trim() || "8080"} | wimboot + WIMs`}
-                        running={!!status?.httpRunning} disabled={busy || loading} onToggle={(on) => void toggleHttp(on)} />
-                      <ServiceRow label="SMB" detail={`${data?.smbShare?.shareName ?? "Deploy$"} | hidden, read-only`}
-                        running={smbActive} checked={smbShareEnabled} runningText="shared" stoppedText="off" dirty={hostFieldDirty("smbShareEnabled")}
-                        title={smbShareTooltip} disabled={busy || loading} onToggle={(on) => onSmbShareEnabledChange(on)} />
-                      <ServiceRow label="Downloads" detail={aria2 ? `aria2 | RPC ${aria2.rpcPort}${aria2.binary?.ready ? "" : " | not installed yet"} | starts on demand` : "aria2 | ..."}
-                        running={!!aria2?.daemonRunning} disabled={aria2Busy || !aria2} onToggle={(on) => void toggleAria2(on)} />
-                    </div>
-                  </div>
-
-                  <div className="netboot-block">
-                    <h4 className="netboot-block-title">TFTP</h4>
+                    <ServiceHeader label="TFTP" running={!!status?.tftpRunning} disabled={busy || loading} onToggle={(on) => void toggleTftp(on)} />
                     <div className="netboot-fields">
-                      <span className="netboot-label" style={dirtyLabelStyle("tftpMode")}>TFTP mode</span>
+                      <span className="netboot-label" style={dirtyLabelStyle("tftpMode")}>Mode</span>
                       <select
                         className="input-box mono h-[26px] text-[11px]"
                         style={dirtyFieldOutline("tftpMode")}
@@ -2415,7 +2386,6 @@ export function PxeWorkspace({
                         />
                       </>)}
                     </div>
-                    <p className="netboot-hint">Router DHCP: add options 66 and 67 to the site router's DHCP scope.</p>
                     {!status?.tftpRunning && (status?.tftpLastError || status?.tftpPort69KillCommand) && (
                       <div
                         className="rounded border px-2 py-1.5 text-[11px] leading-snug"
@@ -2470,7 +2440,7 @@ export function PxeWorkspace({
                   </div>
 
                   <div className="netboot-block">
-                    <h4 className="netboot-block-title">HTTP</h4>
+                    <ServiceHeader label="HTTP" running={!!status?.httpRunning} disabled={busy || loading} onToggle={(on) => void toggleHttp(on)} />
                     <div className="netboot-fields">
                       <span className="netboot-label" style={dirtyLabelStyle("interfaceId")}>IP binding</span>
                       <select
@@ -2544,7 +2514,8 @@ export function PxeWorkspace({
                   </div>
 
                   <div className="netboot-block">
-                    <h4 className="netboot-block-title">SMB</h4>
+                    <ServiceHeader label="SMB" running={smbActive} checked={smbShareEnabled} runningText="shared" stoppedText="off"
+                      dirty={hostFieldDirty("smbShareEnabled")} title={smbShareTooltip} disabled={busy || loading} onToggle={(on) => onSmbShareEnabledChange(on)} />
                     <div className="netboot-fields">
                       <span className="netboot-label">Share</span>
                       <span className="mono text-[11px]" style={{ color: "var(--text2)" }}>{smbShareUnc}</span>
@@ -2581,6 +2552,18 @@ export function PxeWorkspace({
                         )}
                       </div>
                     )}
+                  </div>
+
+                  <div className="netboot-block">
+                    <ServiceHeader label="Downloads (aria2)" running={!!aria2?.daemonRunning} disabled={aria2Busy || !aria2} onToggle={(on) => void toggleAria2(on)} />
+                    <div className="netboot-fields">
+                      <span className="netboot-label">RPC port</span>
+                      <span className="mono text-[11px]" style={{ color: "var(--text2)" }}>{aria2?.rpcPort ?? "..."}</span>
+                      <span className="netboot-label">Starts</span>
+                      <span className="text-[11px]" style={{ color: "var(--text3)" }}>
+                        {aria2 && !aria2.binary?.ready ? "on demand (installs on first download)" : "on demand, when a download needs it"}
+                      </span>
+                    </div>
                   </div>
 
                   {hostFormDirty ? (

@@ -33,7 +33,7 @@ export const NAV_TREE: NavNode[] = [
       // Deployment order, not MDT's alphabetical-ish one: Netboot owns the
       // services, Boot Images is what they serve, then the payload the booted
       // client applies, then what runs it, then what watches it.
-      { id: "netboot", label: "Netboot", icon: "netboot" },
+      { id: "netboot", label: "Netboot Services", icon: "netboot" },
       { id: "boot-images", label: "Boot Images", icon: "boot-images" },
       { id: "operating-systems", label: "Operating Systems", icon: "operating-systems" },
       { id: "out-of-box-drivers", label: "Out-of-Box Drivers", icon: "out-of-box-drivers" },
