@@ -127,6 +127,7 @@ const TS_DEBIAN_FIELD_LABELS: Record<string, string> = {
   runScriptUrl: "Script URL",
   storageLayout: "Storage layout",
   sshServer: "OpenSSH server",
+  sshDaemon: "SSH server",
 };
 const TS_DEBIAN_FIELD_ORDER = [
   "linuxInstaller",
@@ -161,6 +162,43 @@ const TS_DEBIAN_DEFAULT_FIELDS: Record<string, string> = {
   userPasswordCrypted: "",
   disk: "/dev/nvme0n1 /dev/sda /dev/mmcblk0",
   partitionRecipe: "atomic",
+  packages: "",
+  runScriptFile: "",
+  runScriptUrl: "",
+};
+/** Alpine: musl has no locales and setup-disk no recipes; the SSH server is a choice of
+ * daemon (setup-sshd). Same user and script fields as Debian. */
+const TS_ALPINE_FIELD_ORDER = [
+  "linuxInstaller",
+  "hostname",
+  "domain",
+  "keymap",
+  "timezone",
+  "userSource",
+  "userVaultSecret",
+  "username",
+  "userFullName",
+  "userPassword",
+  "disk",
+  "sshDaemon",
+  "packages",
+  "runScriptFile",
+  "runScriptUrl",
+];
+const TS_ALPINE_DEFAULT_FIELDS: Record<string, string> = {
+  linuxInstaller: "",
+  hostname: "alpine",
+  domain: "local",
+  keymap: "us",
+  timezone: "Australia/Melbourne",
+  userSource: "manual",
+  userVaultSecret: "",
+  username: "localadmin",
+  userFullName: "Local Administrator",
+  userPassword: "",
+  userPasswordCrypted: "",
+  disk: "/dev/nvme0n1 /dev/sda /dev/vda /dev/mmcblk0",
+  sshDaemon: "openssh",
   packages: "",
   runScriptFile: "",
   runScriptUrl: "",
@@ -254,6 +292,11 @@ const TS_DEBIAN_FIELD_OPTIONS: Record<string, { value: string; label: string }[]
     { value: "manual", label: "Typed here" },
     { value: "vault", label: "From the vault - user, full name and password from a stored credential" },
   ],
+  sshDaemon: [
+    { value: "openssh", label: "OpenSSH" },
+    { value: "dropbear", label: "Dropbear (smaller)" },
+    { value: "none", label: "None - console only" },
+  ],
   partitionRecipe: [
     { value: "atomic", label: "All files in one partition (atomic) - needs about 10 GB" },
     { value: "home", label: "Separate /home (home)" },
@@ -314,16 +357,83 @@ const TS_LINUX_PACKAGE_PICKS: { group: string; value: string; label: string; pla
   { group: "Desktop (large downloads)", value: "ubuntu-desktop-minimal", label: "Ubuntu desktop, minimal (ubuntu-desktop-minimal)", platforms: ["ubuntu"] },
   { group: "Desktop (large downloads)", value: "ubuntu-desktop", label: "Ubuntu desktop, full (ubuntu-desktop)", platforms: ["ubuntu"] },
   { group: "Desktop (large downloads)", value: "xrdp", label: "xrdp (RDP into the desktop)" },
+  // Alpine (apk) names - a row without `platforms` is an apt name (Debian, Ubuntu).
+  { group: "Admin basics", value: "curl wget ca-certificates", label: "curl, wget, ca-certificates", platforms: ["alpine"] },
+  { group: "Admin basics", value: "bash bash-completion", label: "bash (the default shell is ash)", platforms: ["alpine"] },
+  { group: "Admin basics", value: "vim", label: "vim", platforms: ["alpine"] },
+  { group: "Admin basics", value: "nano", label: "nano", platforms: ["alpine"] },
+  { group: "Admin basics", value: "htop", label: "htop", platforms: ["alpine"] },
+  { group: "Admin basics", value: "tmux", label: "tmux", platforms: ["alpine"] },
+  { group: "Admin basics", value: "git", label: "git", platforms: ["alpine"] },
+  { group: "Admin basics", value: "rsync", label: "rsync", platforms: ["alpine"] },
+  { group: "Admin basics", value: "jq", label: "jq", platforms: ["alpine"] },
+  { group: "Admin basics", value: "sudo", label: "sudo (doas is set up already)", platforms: ["alpine"] },
+  { group: "Network", value: "bind-tools", label: "bind-tools (dig, nslookup)", platforms: ["alpine"] },
+  { group: "Network", value: "tcpdump", label: "tcpdump", platforms: ["alpine"] },
+  { group: "Network", value: "iptables ip6tables awall", label: "awall firewall (iptables)", platforms: ["alpine"] },
+  { group: "Virtual machine guest", value: "open-vm-tools", label: "open-vm-tools (VMware)", platforms: ["alpine"] },
+  { group: "Virtual machine guest", value: "qemu-guest-agent", label: "qemu-guest-agent (QEMU, Proxmox, UTM)", platforms: ["alpine"] },
+  { group: "Virtual machine guest", value: "hvtools", label: "hvtools (Hyper-V)", platforms: ["alpine"] },
+  { group: "Storage and file sharing", value: "nfs-utils", label: "nfs-utils (NFS client)", platforms: ["alpine"] },
+  { group: "Storage and file sharing", value: "cifs-utils", label: "cifs-utils (SMB / Windows shares)", platforms: ["alpine"] },
+  { group: "Services and languages", value: "docker docker-cli-compose", label: "Docker engine and compose", platforms: ["alpine"] },
+  { group: "Services and languages", value: "podman", label: "podman", platforms: ["alpine"] },
+  { group: "Services and languages", value: "nginx", label: "nginx", platforms: ["alpine"] },
+  { group: "Services and languages", value: "python3 py3-pip", label: "Python 3 with pip", platforms: ["alpine"] },
+  { group: "Services and languages", value: "build-base", label: "build-base (gcc, make)", platforms: ["alpine"] },
 ];
 const TS_PLATFORM_LABELS: Record<string, string> = {
   windows: "Windows",
   debian: "Debian",
   ubuntu: "Ubuntu",
+  alpine: "Alpine",
 };
+/** The list groups: one sequence type per OS, Windows split by role (Craig,
+ * 2026-11-19: "A TS per OS yes (and server client for Windows)"). A sequence's type is
+ * chosen when it is made and never changes - the fields differ too much. */
+const TS_GROUPS: { key: string; label: string; platform: string; kind: string; note: string }[] = [
+  { key: "windows-client", label: "Windows Client", platform: "windows", kind: "client", note: "unattend.xml - the deploy client offers it after imaging" },
+  { key: "windows-server", label: "Windows Server", platform: "windows", kind: "server", note: "unattend.xml - the deploy client offers it after imaging" },
+  { key: "debian", label: "Debian", platform: "debian", kind: "", note: "preseed - under the Debian installer in the boot menu" },
+  { key: "ubuntu", label: "Ubuntu", platform: "ubuntu", kind: "", note: "autoinstall - under the Ubuntu installer in the boot menu" },
+  { key: "alpine", label: "Alpine", platform: "alpine", kind: "", note: "answer file + overlay - under the Alpine installer in the boot menu" },
+];
+function tsGroupKey(seq: { platform?: string; kind?: string }): string {
+  const p = tsPlatform(seq);
+  if (p !== "windows") return p;
+  return seq.kind === "server" ? "windows-server" : "windows-client";
+}
+const TS_MAX_SEQUENCES = 24;
+/** Editor tabs. Keys are shared so switching sequences keeps the tab where it can. */
+function tsTabsFor(platform: string): { key: string; label: string }[] {
+  return platform === "windows"
+    ? [
+        { key: "setup", label: "Setup" },
+        { key: "network", label: "Network & domain" },
+        { key: "accounts", label: "Accounts" },
+        { key: "steps", label: "Steps" },
+      ]
+    : [
+        { key: "setup", label: "Setup" },
+        { key: "accounts", label: "User" },
+        { key: "packages", label: "Packages" },
+        { key: "steps", label: "Steps" },
+      ];
+}
+const TS_FIELD_TAB: Record<string, string> = {
+  network: "network", ipCidr: "network", gateway: "network", dns1: "network",
+  joinDomain: "network", joinCredential: "network", machineOu: "network",
+  userSource: "accounts", userVaultSecret: "accounts", username: "accounts", userFullName: "accounts", userPassword: "accounts",
+  packages: "packages",
+  runScriptFile: "steps", runScriptUrl: "steps",
+};
+function tsFieldTab(key: string): string {
+  return TS_FIELD_TAB[key] ?? "setup";
+}
 /** A sequence's platform, defaulting to windows for anything saved before the
  * field existed. */
 function tsPlatform(seq: { platform?: string }): string {
-  return seq.platform === "debian" || seq.platform === "ubuntu" ? seq.platform : "windows";
+  return seq.platform === "debian" || seq.platform === "ubuntu" || seq.platform === "alpine" ? seq.platform : "windows";
 }
 /** Every Linux platform shares the editor shape (no Windows sections, Command-only
  * first-boot steps, the Linux field set); the field lists differ per platform. */
@@ -336,6 +446,7 @@ const TS_DEBIAN_ONLY_FIELDS = ["partitionRecipe"];
 const TS_UBUNTU_ONLY_FIELDS = ["storageLayout", "sshServer"];
 function tsFieldOrder(platform: string): string[] {
   if (platform === "windows") return TS_FIELD_ORDER;
+  if (platform === "alpine") return TS_ALPINE_FIELD_ORDER;
   if (platform === "ubuntu") {
     const order = TS_DEBIAN_FIELD_ORDER.filter((k) => !TS_DEBIAN_ONLY_FIELDS.includes(k));
     const at = order.indexOf("disk") + 1;
@@ -350,15 +461,12 @@ function tsFieldLabel(platform: string, key: string): string {
 function tsDefaultFields(platform: string): Record<string, string> {
   if (platform === "ubuntu") return TS_UBUNTU_DEFAULT_FIELDS;
   if (platform === "debian") return TS_DEBIAN_DEFAULT_FIELDS;
+  if (platform === "alpine") return TS_ALPINE_DEFAULT_FIELDS;
   return TS_DEFAULT_FIELDS;
 }
 
 const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
 const IPV4_CIDR_RE = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/;
-const TS_KIND_LABELS: Record<string, string> = {
-  client: "Client",
-  server: "Server",
-};
 /** Field set for freshly added sequences (mirrors the sidecar seeds). */
 const TS_DEFAULT_FIELDS: Record<string, string> = {
   computerName: "{{SERIAL}}",
@@ -754,12 +862,8 @@ export function PxeWorkspace({
     [libraryFor, libraryPick],
   );
   const [tsSelectedId, setTsSelectedId] = useState<string | null>(null);
+  const [tsTab, setTsTab] = useState("setup");
   const [tsSaving, setTsSaving] = useState(false);
-  const [tsNewName, setTsNewName] = useState("");
-  /** Chosen when a sequence is created: it decides which answer file it compiles
-   * to, and therefore which fields the editor offers. Not changed afterwards,
-   * because the field sets do not overlap. */
-  const [tsNewPlatform, setTsNewPlatform] = useState("windows");
   // The Linux installers a Debian sequence can bind to (Operating Systems > Linux
   // network installers). Read when the node opens; the list is small and live.
   const [tsLinuxInstallers, setTsLinuxInstallers] = useState<PxeBootLinuxNetbootEntry[]>([]);
@@ -2863,16 +2967,16 @@ export function PxeWorkspace({
                         className="text-[11px]"
                         style={{ color: "var(--text3)" }}
                         title={
-                          "Published to TaskSequences/ in the deploy share - pick one in the deploy client's Task Sequence menu. " +
-                          "{{SERIAL}} and the connect credentials fill on the device at deploy time, so no secrets are stored here."
+                          "Published to TaskSequences/ in the deploy share. Windows: {{SERIAL}} and the connect credentials fill on the device at deploy time, so no join secret is stored. " +
+                          "Linux: the installer fetches its answer file unauthenticated, so the only secret in it is the user's password hash."
                         }
                       >
-                        Named first-boot setups the deploy client can apply after imaging.
+                        One type per OS. Windows sequences are offered by the deploy client after imaging; Linux ones appear under their installer in the boot menu.
                       </p>
                       <label
                         className="mono ml-auto flex items-center gap-1.5 text-[10px] uppercase tracking-wider"
                         style={{ color: "var(--text3)" }}
-                        title="Preselected in the deploy client's Task Sequence menu at Connect - set one for touch-free deployments. The tech can still change it on the device."
+                        title="Windows: preselected in the deploy client's Task Sequence menu at Connect. Linux: preselected in its installer's boot submenu (an unattended install wipes a disk, so only if you mean it). Set one for touch-free deployments; the tech can still change it."
                       >
                         Default at boot
                         <select
@@ -2880,14 +2984,19 @@ export function PxeWorkspace({
                           value={tsDefaultId}
                           onChange={(e) => setTsDefaultId(e.target.value)}
                         >
-                          <option value="">(none - clean OOBE)</option>
-                          {(tsEdit ?? [])
-                            .filter((s) => s.enabled)
-                            .map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name}
-                              </option>
-                            ))}
+                          <option value="">(none - the tech picks)</option>
+                          {TS_GROUPS.map((g) => {
+                            const rows = (tsEdit ?? []).filter((s) => s.enabled && tsGroupKey(s) === g.key);
+                            return rows.length ? (
+                              <optgroup key={g.key} label={g.label}>
+                                {rows.map((s) => (
+                                  <option key={s.id} value={s.id}>
+                                    {s.name}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            ) : null;
+                          })}
                           {tsDefaultId && !(tsEdit ?? []).some((s) => s.enabled && s.id === tsDefaultId) ? (
                             <option value={tsDefaultId}>{tsDefaultId} (not published)</option>
                           ) : null}
@@ -2904,7 +3013,8 @@ export function PxeWorkspace({
                       </button>
 
                     </div>
-                    {(tsEdit ?? []).map((seq) => {
+                    {(() => {
+                    const renderTsSequence = (seq: PxeBootTaskSequence, part: "row" | "editor") => {
                       // What "published" means depends on what the sequence compiles to: an
                       // unattend.xml, a d-i preseed (<id>.cfg) or a Subiquity autoinstall
                       // (the sidecar lists that as <id>.autoinstall). Checking only .xml left
@@ -2912,16 +3022,28 @@ export function PxeWorkspace({
                       const publishedName =
                         tsPlatform(seq) === "ubuntu"
                           ? `${seq.id}.autoinstall`
+                          : tsPlatform(seq) === "alpine"
+                            ? `${seq.id}.apkovl`
                           : tsPlatform(seq) === "debian"
                             ? `${seq.id}.cfg`
                             : `${seq.id}.xml`;
                       const published = tsPayload?.publishedFiles.includes(publishedName) ?? false;
-                      const selected = tsSelectedId === seq.id;
+                      // Editor = the right-hand pane; the list rows render the same header
+                      // compactly (no type, duplicate or remove - the editor has those).
+                      const selected = part === "editor";
+                      const tabs = tsTabsFor(tsPlatform(seq));
+                      const tab = tabs.some((t) => t.key === tsTab) ? tsTab : "setup";
                       return (
                         <div
                           key={seq.id}
-                          className="mb-2 rounded border"
-                          style={{ borderColor: "var(--border)", background: "var(--surface)" }}
+                          className={selected ? "rounded border" : "rounded"}
+                          style={
+                            selected
+                              ? { borderColor: "var(--border)", background: "var(--surface)" }
+                              : tsSelectedId === seq.id
+                                ? { background: "var(--surface)", outline: "1px solid var(--accent2)" }
+                                : undefined
+                          }
                         >
                           <div className="flex items-center gap-2 px-2 py-1.5">
                             <input
@@ -2954,31 +3076,23 @@ export function PxeWorkspace({
                                 <span>{seq.name}</span>
                               </button>
                             )}
+                            {selected ? (
                             <span className="mono text-[10px]" style={{ color: "var(--text3)" }}>
-                              {tsIsLinux(seq)
-                                ? TS_PLATFORM_LABELS[tsPlatform(seq)]
-                                : TS_KIND_LABELS[seq.kind] ?? seq.kind}
+                              {TS_GROUPS.find((g) => g.key === tsGroupKey(seq))?.label}
                             </span>
+                            ) : null}
                             <span
                               className="mono text-[10px]"
                               style={{ color: published ? "var(--green)" : "var(--text3)" }}
                             >
                               {published ? "published" : seq.enabled ? "pending save" : "off"}
                             </span>
-                            <button
-                              type="button"
-                              className="mono text-[10px]"
-                              style={{ color: "var(--text3)" }}
-                              title={selected ? "Collapse" : "Edit fields"}
-                              onClick={() => setTsSelectedId(selected ? null : seq.id)}
-                            >
-                              {selected ? "v" : ">"}
-                            </button>
+                            {selected ? (<>
                             <button
                               type="button"
                               className="btn px-1.5 py-0 text-[10px]"
                               title="Duplicate this sequence (a copy you can rename and edit)"
-                              disabled={(tsEdit?.length ?? 0) >= 8}
+                              disabled={(tsEdit?.length ?? 0) >= TS_MAX_SEQUENCES}
                               onClick={() => {
                                 const id = `custom-${Date.now().toString(36)}`;
                                 setTsEdit((prev) => {
@@ -3001,47 +3115,40 @@ export function PxeWorkspace({
                               type="button"
                               className="btn btn-danger px-1.5 py-0 text-[10px]"
                               title="Remove this sequence (applies on Save & publish)"
-                              onClick={() =>
-                                setTsEdit((prev) => (prev ?? []).filter((s) => s.id !== seq.id))
-                              }
+                              onClick={() => {
+                                setTsEdit((prev) => (prev ?? []).filter((s) => s.id !== seq.id));
+                                setTsSelectedId(null);
+                              }}
                             >
-                              x
+                              Remove
                             </button>
+                            </>) : null}
                           </div>
+                          {selected ? (
+                            <div className="flex gap-1 border-t px-2 pt-1.5" style={{ borderColor: "var(--border)" }}>
+                              {tabs.map((t) => (
+                                <button
+                                  key={t.key}
+                                  type="button"
+                                  className="mono rounded-t px-2 py-1 text-[10px] uppercase tracking-wider"
+                                  style={
+                                    t.key === tab
+                                      ? { color: "var(--text)", background: "var(--surface2)", borderBottom: "2px solid var(--accent2)" }
+                                      : { color: "var(--text3)" }
+                                  }
+                                  onClick={() => setTsTab(t.key)}
+                                >
+                                  {t.label}
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
                           {selected ? (
                             <div
                               className="grid grid-cols-[140px_1fr] items-center gap-x-3 gap-y-1.5 border-t px-3 py-2"
                               style={{ borderColor: "var(--border)" }}
                             >
-                              {!tsIsLinux(seq) ? (<>
-                              <label className="text-[11px]" style={{ color: "var(--text2)" }}>
-                                Role
-                              </label>
-                              <select
-                                className="input-box mono h-[26px] text-[11px]"
-                                value={seq.kind}
-                                onChange={(e) => {
-                                  const kind = e.target.value;
-                                  const roleDefaults = tsPayload?.roleDefaults ?? {};
-                                  setTsEdit((prev) =>
-                                    (prev ?? []).map((s) => {
-                                      if (s.id !== seq.id) return s;
-                                      const fields = { ...s.fields };
-                                      // Empty key publishes the role default; swap only a
-                                      // value that still equals the other role's default
-                                      // (defaults come from the sidecar's GSV catalog).
-                                      const oldDefault = s.kind === "server" ? roleDefaults.server : roleDefaults.client;
-                                      if (oldDefault && fields.productKey === oldDefault) fields.productKey = "";
-                                      return { ...s, kind, fields };
-                                    }),
-                                  );
-                                }}
-                              >
-                                <option value="client">Client</option>
-                                <option value="server">Server</option>
-                              </select>
-                              </>) : null}
-                              {!tsIsLinux(seq) ? (<>
+                              {!tsIsLinux(seq) && tab === "setup" ? (<>
                               <label
                                 className="text-[11px]"
                                 style={{ color: "var(--text2)" }}
@@ -3114,6 +3221,8 @@ export function PxeWorkspace({
                                   </button>
                                 ) : null}
                               </div>
+                              </>) : null}
+                              {!tsIsLinux(seq) && tab === "network" ? (<>
                               <span />
                               <label className="flex items-center gap-1.5 text-[11px]">
                                 <input
@@ -3144,6 +3253,7 @@ export function PxeWorkspace({
                               </label>
                                 </>) : null}
                               {tsFieldOrder(tsPlatform(seq))
+                                .filter((key) => tsFieldTab(key) === tab)
                                 .filter((key) => tsIsLinux(seq)
                                   || key in seq.fields
                                   || ["registeredOrg", "registeredOwner", "userLocale", "inputLocale", "timeZone"].includes(key))
@@ -3254,7 +3364,7 @@ export function PxeWorkspace({
                                         <select
                                           className="input-box mono h-[26px] flex-1 text-[11px]"
                                           value={seq.fields[key] ?? (seq.fields.runScriptUrl ? "url" : "")}
-                                          title={`Runs once at first boot through a one-shot systemd unit, as root, with the network up. Library scripts live in ${tsPayload?.scriptsDir ?? "<library>/Scripts"} and are served by Netboot's HTTP at /Scripts/.`}
+                                          title={`Runs once at first boot as root, with the network up (${tsPlatform(seq) === "alpine" ? "from local.d" : "a one-shot systemd unit"}). Library scripts live in ${tsPayload?.scriptsDir ?? "<library>/Scripts"} and are served by Netboot's HTTP at /Scripts/.`}
                                           onChange={(e) => setField(e.target.value)}
                                         >
                                           <option value="">(none)</option>
@@ -3305,7 +3415,7 @@ export function PxeWorkspace({
                                         // the chips only remove, so nothing is typed that the archive has not got.
                                         const current = (seq.fields[key] ?? "").split(/\s+/).filter(Boolean);
                                         const picks = TS_LINUX_PACKAGE_PICKS.filter(
-                                          (p) => !p.platforms || p.platforms.includes(tsPlatform(seq)),
+                                          (p) => (p.platforms ? p.platforms.includes(tsPlatform(seq)) : tsPlatform(seq) !== "alpine"),
                                         );
                                         const groups = picks.map((p) => p.group).filter((g, i, all) => all.indexOf(g) === i);
                                         const addPick = (value: string) => {
@@ -3620,7 +3730,7 @@ export function PxeWorkspace({
                                   </Fragment>
                                 );
                               })}
-                              {!tsIsLinux(seq) && seq.kind !== "server" ? (<>
+                              {!tsIsLinux(seq) && seq.kind !== "server" && tab === "setup" ? (<>
                               <label className="text-[11px]" style={{ color: "var(--text2)" }}>
                                 Win 11 requirements
                               </label>
@@ -3641,7 +3751,7 @@ export function PxeWorkspace({
                                 Bypass TPM / Secure Boot / RAM / CPU (VMs, older hardware)
                               </label>
                               </>) : null}
-                              {!tsIsLinux(seq) ? (<>
+                              {!tsIsLinux(seq) && tab === "setup" ? (<>
                               <label className="text-[11px]" style={{ color: "var(--text2)" }}>
                                 OOBE screens
                               </label>
@@ -3674,6 +3784,7 @@ export function PxeWorkspace({
                                 ))}
                               </div>
                               </>) : null}
+                              {!tsIsLinux(seq) && tab === "steps" ? (<>
                               <label className="text-[11px]" style={{ color: "var(--text2)" }}>
                                 After first-boot setup
                               </label>
@@ -3700,9 +3811,10 @@ export function PxeWorkspace({
                                   Runs once the first-boot steps (and eval conversion) finish. A restart is what makes the eval-to-licensed conversion take effect.
                                 </span>
                               </div>
+                              </>) : null}
                             </div>
                           ) : null}
-                          {selected && seq.fields.joinDomain && /education\.vic\.gov\.au$/i.test(seq.fields.joinDomain) ? (
+                          {selected && tab === "network" && seq.fields.joinDomain && /education\.vic\.gov\.au$/i.test(seq.fields.joinDomain) ? (
                             <div className="border-t px-3 py-2" style={{ borderColor: "var(--border)" }}>
                               <div className="mb-1.5 flex items-center gap-2">
                                 <span className="mono text-[10px] uppercase tracking-wider" style={{ color: "var(--text3)" }}>
@@ -3768,26 +3880,7 @@ export function PxeWorkspace({
                               )}
                             </div>
                           ) : null}
-                          {selected ? (
-                            <div
-                              className="flex flex-wrap items-center gap-2 border-t px-3 py-2"
-                              style={{ borderColor: "var(--border)" }}
-                            >
-                              <span className="text-[10px]" style={{ color: tsDirty ? "var(--amber)" : "var(--text3)" }}>
-                                {tsDirty ? "Unsaved changes" : published ? "Published" : "Saved"}
-                              </span>
-                              <button
-                                type="button"
-                                className="btn btn-primary ml-auto px-2 py-0.5 text-[11px]"
-                                disabled={!tsDirty || tsSaving || Boolean(tsValidationError)}
-                                title={tsValidationError ?? "Write the sequence and publish it to the deploy share"}
-                                onClick={() => void saveTaskSequences()}
-                              >
-                                {tsSaving ? "Saving..." : "Save & publish"}
-                              </button>
-                            </div>
-                          ) : null}
-                          {selected && !tsIsLinux(seq) ? (
+                          {selected && !tsIsLinux(seq) && tab === "accounts" ? (
                             (() => {
                               const account = seq.localAccount ?? {
                                 enabled: false,
@@ -3941,25 +4034,27 @@ export function PxeWorkspace({
                               );
                             })()
                           ) : null}
-                          {selected ? (
+                          {selected && tab === "steps" ? (
                             <div className="border-t px-3 py-2" style={{ borderColor: "var(--border)" }}>
                               <div className="mb-1.5 flex items-center gap-2">
                                 <span
                                   className="mono text-[10px] uppercase tracking-wider"
                                   style={{ color: "var(--text3)" }}
                                   title={
-                                    tsIsLinux(seq)
+                                    tsPlatform(seq) === "alpine"
+                                      ? "Run once as root at the installed system's first boot, network up, through sh (Alpine's shell is ash - add bash under Packages if a step needs it), before the first-boot script."
+                                      : tsIsLinux(seq)
                                       ? "Run as root inside the installed system at the end of the install, before it reboots (no services are running yet). Anything that needs the running system goes in the first-boot script."
                                       : undefined
                                   }
                                 >
-                                  {tsIsLinux(seq) ? "End-of-install steps" : "First-boot steps"}
+                                  {tsIsLinux(seq) && tsPlatform(seq) !== "alpine" ? "End-of-install steps" : "First-boot steps"}
                                 </span>
                                 <span className="ml-auto flex gap-1">
                                   {(
                                     [
                                       ["reg", "+ Reg key"],
-                                      ["cmd", tsIsLinux(seq) ? "+ Bash" : "+ Command"],
+                                      ["cmd", tsIsLinux(seq) && tsPlatform(seq) !== "alpine" ? "+ Bash" : "+ Command"],
                                       ["pwsh", "+ PowerShell"],
                                       ["script", "+ Script by URL"],
                                     ] as const
@@ -4098,7 +4193,9 @@ export function PxeWorkspace({
                               ) : null}
                               {(seq.steps ?? []).length === 0 ? (
                                 <p className="text-[11px]" style={{ color: "var(--text3)" }}>
-                                  {tsIsLinux(seq)
+                                  {tsPlatform(seq) === "alpine"
+                                    ? "None - nothing runs at first boot beyond the first-boot script, if one is set."
+                                    : tsIsLinux(seq)
                                     ? "None - nothing runs at the end of the install beyond fetching the first-boot script, if one is set."
                                     : "None - nothing runs at first boot beyond Windows setup itself."}
                                 </p>
@@ -4149,7 +4246,7 @@ export function PxeWorkspace({
                                                 : step.type === "reg"
                                                   ? "Reg"
                                                   : tsIsLinux(seq)
-                                                    ? "Bash"
+                                                    ? tsPlatform(seq) === "alpine" ? "sh" : "Bash"
                                                     : "Cmd"}
                                         </span>
                                         <input
@@ -4311,7 +4408,9 @@ export function PxeWorkspace({
                                                 placeholder={
                                                   step.type === "pwsh"
                                                     ? "PowerShell command..."
-                                                    : tsIsLinux(seq)
+                                                    : tsPlatform(seq) === "alpine"
+                                                      ? "sh -c ... as root at first boot"
+                                                      : tsIsLinux(seq)
                                                       ? "bash -c ... as root in the installed system, end of install"
                                                       : "Command..."
                                                 }
@@ -4334,56 +4433,90 @@ export function PxeWorkspace({
                               )}
                             </div>
                           ) : null}
+                          {selected ? (
+                            <div
+                              className="flex flex-wrap items-center gap-2 border-t px-3 py-2"
+                              style={{ borderColor: "var(--border)" }}
+                            >
+                              <span className="text-[10px]" style={{ color: tsDirty ? "var(--amber)" : "var(--text3)" }}>
+                                {tsDirty ? "Unsaved changes" : published ? "Published" : "Saved"}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-primary ml-auto px-2 py-0.5 text-[11px]"
+                                disabled={!tsDirty || tsSaving || Boolean(tsValidationError)}
+                                title={tsValidationError ?? "Write the sequence and publish it to the deploy share"}
+                                onClick={() => void saveTaskSequences()}
+                              >
+                                {tsSaving ? "Saving..." : "Save & publish"}
+                              </button>
+                            </div>
+                          ) : null}
                         </div>
                       );
-                    })}
-                    <div className="mt-2 flex items-center gap-2">
-                      <input
-                        className="input-box mono h-[26px] flex-1 text-[11px]"
-                        placeholder="New sequence name..."
-                        value={tsNewName}
-                        spellCheck={false}
-                        onChange={(e) => setTsNewName(e.target.value)}
-                      />
-                      <div className="input-box h-[26px]">
-                        <select
-                          className="text-[11px]"
-                          value={tsNewPlatform}
-                          title="Windows compiles to unattend.xml; Debian compiles to a d-i preseed. The fields on offer differ, so this is chosen once."
-                          onChange={(e) => setTsNewPlatform(e.target.value)}
-                        >
-                          <option value="windows">Windows</option>
-                          <option value="debian">Debian</option>
-                          <option value="ubuntu">Ubuntu</option>
-                        </select>
+                    };
+                    const selectedSeq = (tsEdit ?? []).find((x) => x.id === tsSelectedId) ?? null;
+                    const addSequence = (g: (typeof TS_GROUPS)[number]) => {
+                      const id = `custom-${Date.now().toString(36)}`;
+                      setTsEdit((prev) => [
+                        ...(prev ?? []),
+                        {
+                          id,
+                          name: `New ${g.label} sequence`,
+                          platform: g.platform,
+                          kind: g.kind,
+                          enabled: false,
+                          fields: { ...tsDefaultFields(g.platform) },
+                          adminGroups: [],
+                          steps: [],
+                        },
+                      ]);
+                      setTsSelectedId(id);
+                      setTsTab("setup");
+                    };
+                    return (
+                      <div className="flex items-start gap-3">
+                        <div className="flex w-[15rem] shrink-0 flex-col gap-2">
+                          {TS_GROUPS.map((g) => {
+                            const rows = (tsEdit ?? []).filter((x) => tsGroupKey(x) === g.key);
+                            return (
+                              <div key={g.key} className="netboot-block" style={{ padding: "6px 8px" }}>
+                                <div className="flex items-center gap-2" title={g.note}>
+                                  <span className="text-[12px] font-medium" style={{ color: "var(--text)" }}>
+                                    {g.label}
+                                  </span>
+                                  <span className="mono text-[10px]" style={{ color: "var(--text3)" }}>
+                                    {rows.length || ""}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="btn ml-auto px-1.5 py-0 text-[10px]"
+                                    disabled={(tsEdit?.length ?? 0) >= TS_MAX_SEQUENCES}
+                                    title={`New ${g.label} sequence - ${g.note}`}
+                                    onClick={() => addSequence(g)}
+                                  >
+                                    + New
+                                  </button>
+                                </div>
+                                {rows.length ? (
+                                  <div className="mt-1 flex flex-col gap-0.5">{rows.map((x) => renderTsSequence(x, "row"))}</div>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          {selectedSeq ? (
+                            renderTsSequence(selectedSeq, "editor")
+                          ) : (
+                            <p className="px-1 pt-2 text-[12px]" style={{ color: "var(--text3)" }}>
+                              Pick a sequence on the left, or + New under the type you want.
+                            </p>
+                          )}
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        className="btn py-0.5 text-[10px]"
-                        disabled={(tsEdit?.length ?? 0) >= 8}
-                        onClick={() => {
-                          const id = `custom-${Date.now().toString(36)}`;
-                          setTsEdit((prev) => [
-                            ...(prev ?? []),
-                            {
-                              id,
-                              name: tsNewName.trim() || "New sequence",
-                              platform: tsNewPlatform,
-                              // kind is a Windows role; a Linux sequence has none.
-                              kind: tsNewPlatform === "windows" ? "client" : "",
-                              enabled: false,
-                              fields: { ...tsDefaultFields(tsNewPlatform) },
-                              adminGroups: [],
-                              steps: [],
-                            },
-                          ]);
-                          setTsNewName("");
-                          setTsSelectedId(id);
-                        }}
-                      >
-                        New sequence
-                      </button>
-                    </div>
+                    );
+                    })()}
                   </div>
                 ) : null}
               </section>
