@@ -187,6 +187,8 @@ export interface PxeBootPluginConfig {
   smbOverlayEnabled?: boolean;
   /** Overlay credentials: blank | throwaway | dept | vault:<infra-credential-id> */
   deployOverlayCreds?: string;
+  /** TFTP's macOS admin: "" = local-machine/admin, "vault:<name>" = a picked vault entry. */
+  tftpAdminCreds?: string;
   /** Share name used in the overlaid Deploy UNC (\\<this-machine>\<share>). Default Deploy$. */
   deployOverlayShare?: string;
   /** When true, mount library ISOs read-only and serve sources/install.wim in place (no extraction). */
@@ -887,6 +889,7 @@ export interface SetPxeBootPluginConfigParams {
   smbShareEnabled?: boolean;
   smbOverlayEnabled?: boolean;
   deployOverlayCreds?: string;
+  tftpAdminCreds?: string;
   isoMountServe?: boolean;
   /** Skip boot.ipxe regen when only changing Option 67. */
   skipMenuRegen?: boolean;

@@ -496,6 +496,8 @@ type PxeHostFormSnapshot = {
   smbShareEnabled: boolean;
   smbOverlayEnabled: boolean;
   overlayCreds: string;
+  /** TFTP's macOS admin: "" = local-machine/admin, "vault:<name>" = a picked entry. */
+  tftpAdminCreds: string;
   tftpd64Path: string;
 };
 
@@ -520,6 +522,7 @@ function pxeHostFormFromConfig(resp: PxeBootPluginConfigResponse): PxeHostFormSn
     smbShareEnabled: resp.config.smbShareEnabled === true,
     smbOverlayEnabled,
     overlayCreds,
+    tftpAdminCreds: (resp.config.tftpAdminCreds ?? "").startsWith("vault:") ? (resp.config.tftpAdminCreds ?? "") : "",
     tftpd64Path: resp.config.tftpd64Path ?? "",
   };
 }
@@ -531,7 +534,8 @@ const PXE_HOST_FIELD_LABELS: Record<keyof PxeHostFormSnapshot, string> = {
   tftpBootFile: "Option 67",
   smbShareEnabled: "SMB share",
   smbOverlayEnabled: "Deploy source",
-  overlayCreds: "Credentials",
+  overlayCreds: "SMB credential",
+  tftpAdminCreds: "TFTP credential",
   tftpd64Path: "Tftpd64 path",
 };
 
@@ -654,6 +658,7 @@ export function PxeWorkspace({
   const [smbShareEnabled, setSmbShareEnabled] = useState(false);
   const [smbOverlayEnabled, setSmbOverlayEnabled] = useState(false);
   const [overlayCreds, setOverlayCreds] = useState<string>("throwaway");
+  const [tftpAdminCreds, setTftpAdminCreds] = useState<string>("");
   const [tftpBootFile, setTftpBootFile] = useState(BOOT_FILE_NAME);
   const [removeTarget, setRemoveTarget] = useState<PxeBootWimEntry | null>(null);
   const [replaceConfirm, setReplaceConfirm] = useState<{ sourcePath: string; fileName: string } | null>(null);
@@ -874,6 +879,7 @@ export function PxeWorkspace({
     setSmbShareEnabled(snapshot.smbShareEnabled);
     setSmbOverlayEnabled(snapshot.smbOverlayEnabled);
     setOverlayCreds(snapshot.overlayCreds);
+    setTftpAdminCreds(snapshot.tftpAdminCreds);
   }, []);
 
   const reloadConfig = useCallback(() => {
@@ -1314,6 +1320,9 @@ export function PxeWorkspace({
         if (overrides?.deployOverlayCreds !== undefined) {
           params.deployOverlayCreds = overrides.deployOverlayCreds;
         }
+        if (overrides?.tftpAdminCreds !== undefined) {
+          params.tftpAdminCreds = overrides.tftpAdminCreds;
+        }
         const resp = await sidecar.invoke<PxeBootPluginConfigResponse>("SetPxeBootPluginConfig", params);
         syncConfigFromResponse(resp);
         return true;
@@ -1373,9 +1382,10 @@ export function PxeWorkspace({
       smbShareEnabled,
       smbOverlayEnabled,
       overlayCreds,
+      tftpAdminCreds,
       tftpd64Path,
     }),
-    [httpPort, interfaceId, overlayCreds, smbOverlayEnabled, smbShareEnabled, tftpd64Path, tftpBootFile, tftpMode],
+    [httpPort, interfaceId, overlayCreds, tftpAdminCreds, smbOverlayEnabled, smbShareEnabled, tftpd64Path, tftpBootFile, tftpMode],
   );
 
   const dirtyHostFields = useMemo(() => {
@@ -1411,6 +1421,7 @@ export function PxeWorkspace({
     setSmbShareEnabled(saved.smbShareEnabled);
     setSmbOverlayEnabled(saved.smbOverlayEnabled);
     setOverlayCreds(saved.overlayCreds);
+    setTftpAdminCreds(saved.tftpAdminCreds);
     setTftpd64Path(saved.tftpd64Path);
   }, []);
 
@@ -1434,6 +1445,7 @@ export function PxeWorkspace({
       smbShareEnabled,
       smbOverlayEnabled,
       deployOverlayCreds: overlayCreds,
+      tftpAdminCreds,
       tftpd64Path: tftpd64Path.trim() || undefined,
     };
     if (onlyBootFile) {
@@ -1459,6 +1471,7 @@ export function PxeWorkspace({
     loading,
     menuRebuildMessage,
     overlayCreds,
+    tftpAdminCreds,
     persistConfig,
     smbOverlayEnabled,
     smbShareEnabled,
@@ -2374,6 +2387,34 @@ export function PxeWorkspace({
                         )}
                         <button type="button" className="btn ml-auto py-0.5 text-[10px]" disabled={busy || !!menuRebuildMessage} onClick={() => void copyFieldValue("Option 67", bootFileName)}>Copy</button>
                       </span>
+                      {status?.platform === "macos" && (<>
+                        <span
+                          className="netboot-label"
+                          style={dirtyLabelStyle("tftpAdminCreds")}
+                          title="TFTP serves port 69, which needs this Mac's administrator. Taken from the vault - no prompt."
+                        >
+                          Admin credential
+                        </span>
+                        <select
+                          className="input-box h-[26px] text-[11px]"
+                          style={dirtyFieldOutline("tftpAdminCreds")}
+                          value={tftpAdminCreds}
+                          disabled={busy || loading}
+                          onChange={(e) => setTftpAdminCreds(e.target.value)}
+                        >
+                          <option value="">Local machine admin (local-machine/admin)</option>
+                          {vaultSecrets
+                          .filter((v) => (v.userName ?? "").trim() !== "")
+                          .map((v) => (
+                            <option key={v.name} value={`vault:${v.name}`}>
+                              {v.label || v.name} | {v.userName}
+                            </option>
+                          ))}
+                        {tftpAdminCreds.startsWith("vault:") && !vaultSecrets.some((v) => `vault:${v.name}` === tftpAdminCreds) ? (
+                          <option value={tftpAdminCreds}>{tftpAdminCreds.slice(6)} (not in the vault)</option>
+                        ) : null}
+                        </select>
+                      </>)}
                       {status?.platform === "windows" && (<>
                         <span className="netboot-label" style={dirtyLabelStyle("tftpd64Path")}>Tftpd64 path</span>
                         <input
@@ -2523,6 +2564,32 @@ export function PxeWorkspace({
                       <span className="mono text-[11px] break-all" style={{ color: "var(--text3)" }}>{smbSharePath}</span>
                       <span className="netboot-label">Access</span>
                       <span className="mono text-[11px]" style={{ color: "var(--text3)" }}>hidden, read-only{data?.smbShare?.authUser ? ` | ${data.smbShare.authDomain ?? "WORKGROUP"}\\${data.smbShare.authUser}` : ""}</span>
+                      <span
+                        className="netboot-label"
+                        style={dirtyLabelStyle("overlayCreds")}
+                        title="The account a booted client uses to open the share. Generated = a hidden throwaway account this app creates."
+                      >
+                        Client credential
+                      </span>
+                      <select
+                        className="input-box h-[26px] text-[11px]"
+                        style={dirtyFieldOutline("overlayCreds")}
+                        value={overlayCreds}
+                        disabled={busy || loading}
+                        onChange={(e) => setOverlayCreds(e.target.value)}
+                      >
+                        <option value="throwaway">Generated account (recommended)</option>
+                        {vaultSecrets
+                          .filter((v) => (v.userName ?? "").trim() !== "")
+                          .map((v) => (
+                            <option key={v.name} value={`vault:${v.name}`}>
+                              {v.label || v.name} | {v.userName}
+                            </option>
+                          ))}
+                        {overlayCreds.startsWith("vault:") && !vaultSecrets.some((v) => `vault:${v.name}` === overlayCreds) ? (
+                          <option value={overlayCreds}>{overlayCreds.slice(6)} (not in the vault)</option>
+                        ) : null}
+                      </select>
                     </div>
                     {smbShareEnabled && (data?.smbShare?.tccBlocked || data?.smbShare?.error) && (
                       <div

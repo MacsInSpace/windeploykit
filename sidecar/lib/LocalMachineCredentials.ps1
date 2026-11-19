@@ -70,7 +70,7 @@ function Write-AppLocalMachineCredentialMeta {
 
 function Test-AppLocalMachineCredentialConfigured {
     # Vault is authoritative; the legacy file is the fallback for one release.
-    if (Test-AppVaultSecret -Name 'local-machine/admin') { return $true }
+    if (Test-AppVaultSecret -Name (Get-AppVaultLocalMachineAdminName)) { return $true }
     $clixml = Get-AppLocalMachineCredentialClixmlPath
     if (-not (Test-Path -LiteralPath $clixml)) { return $false }
     $meta = Read-AppLocalMachineCredentialMeta

@@ -128,6 +128,9 @@ function Read-AppPxeBootConfig {
         smbShareEnabled      = $false
         smbOverlayEnabled    = $false
         deployOverlayCreds = 'throwaway'
+        # TFTP's macOS admin (port 69): '' = the standard local-machine/admin vault
+        # entry, 'vault:<name>' = another entry picked under Netboot Services > TFTP.
+        tftpAdminCreds     = ''
         deployOverlayShare = 'Deploy$'
         deployClientInject = $true
         isoMountServe        = $true
@@ -165,6 +168,7 @@ function Read-AppPxeBootConfig {
         if ([string]::IsNullOrWhiteSpace([string]$defaults.deployOverlayShare)) {
             $defaults.deployOverlayShare = 'Deploy$'
         }
+        if ([string]$defaults.tftpAdminCreds -notmatch '^vault:[A-Za-z0-9_/.-]+$') { $defaults.tftpAdminCreds = '' }
         return [pscustomobject]$defaults
     } catch {
         Write-SidecarLog "PXE boot: config read failed - $($_.Exception.Message)"
@@ -185,6 +189,7 @@ function Write-AppPxeBootConfig {
         [bool]$SmbShareEnabled,
         [bool]$SmbOverlayEnabled,
         [string]$DeployOverlayCreds,
+        [string]$TftpAdminCreds,
         [string]$DeployOverlayShare,
         [bool]$DeployClientInject,
         [bool]$IsoMountServe
@@ -250,6 +255,12 @@ function Write-AppPxeBootConfig {
             ([string]$existing.deployOverlayCreds).Trim()
         } else {
             'throwaway'
+        }
+        tftpAdminCreds     = if ($PSBoundParameters.ContainsKey('TftpAdminCreds')) {
+            $next = ([string]$TftpAdminCreds).Trim()
+            if ($next -match '^vault:[A-Za-z0-9_/.-]+$') { $next } else { '' }
+        } else {
+            [string]$existing.tftpAdminCreds
         }
         deployClientInject = if ($PSBoundParameters.ContainsKey('DeployClientInject')) {
             [bool]$DeployClientInject
@@ -3572,7 +3583,9 @@ function Test-AppPxeBootDeployOverlayCredsModeValue {
     # and "blank" only ever got into a config via a frontend downgrade bug (it hung
     # a real boot at net use, 2026-08-24). The deploy credential always defaults.
     if ($v -eq 'throwaway') { return $true }
-    if ($v -match '^vault:[A-Za-z0-9_-]+$') { return $true }
+    # vault:<name> - a shared-vault credential by name (names may hold '/', e.g.
+    # local-machine/admin), or a legacy infrastructure credential id.
+    if ($v -match '^vault:[A-Za-z0-9_/.-]+$') { return $true }
     return $false
 }
 
@@ -3668,6 +3681,20 @@ function Get-AppPxeBootDeployOverlayCredentialPair {
 
     if ($mode -match '^vault:(.+)$') {
         $id = $Matches[1]
+        # Picked under Netboot Services > SMB: a shared-vault credential by name.
+        if (Test-AppSidecarCommand Get-AppVaultCredential) {
+            try {
+                $vc = Get-AppVaultCredential -Name $id
+                if ($vc -and -not [string]::IsNullOrWhiteSpace([string]$vc.UserName)) {
+                    $plain = $vc.GetNetworkCredential().Password
+                    if (-not [string]::IsNullOrWhiteSpace($plain)) {
+                        return @{ User = ([string]$vc.UserName).Trim(); Pass = $plain }
+                    }
+                }
+            } catch {
+                Write-SidecarLogVerbose "PXE boot: vault entry '$id' not usable for the deploy share - $($_.Exception.Message)"
+            }
+        }
         try {
             if (-not (Test-AppSidecarCommand Test-AppInfraSshCredentialExists)) { return $null }
             if (-not (Test-AppInfraSshCredentialExists -Id $id)) {
@@ -10820,6 +10847,7 @@ function Set-AppPxeBootPluginConfig {
         [bool]$SmbShareEnabled,
         [bool]$SmbOverlayEnabled,
         [string]$DeployOverlayCreds,
+        [string]$TftpAdminCreds,
         [string]$DeployOverlayShare,
         [bool]$DeployClientInject,
         [bool]$IsoMountServe,
@@ -10847,6 +10875,9 @@ function Set-AppPxeBootPluginConfig {
     }
     if ($PSBoundParameters.ContainsKey('DeployOverlayCreds')) {
         $writeParams['DeployOverlayCreds'] = [string]$DeployOverlayCreds
+    }
+    if ($PSBoundParameters.ContainsKey('TftpAdminCreds')) {
+        $writeParams['TftpAdminCreds'] = [string]$TftpAdminCreds
     }
     if ($PSBoundParameters.ContainsKey('DeployOverlayShare')) {
         $writeParams['DeployOverlayShare'] = [string]$DeployOverlayShare

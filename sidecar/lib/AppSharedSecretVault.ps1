@@ -352,7 +352,19 @@ function Get-AppVaultLocalMachineAdmin {
         Contract section 3 / USM's 2026-08-21 evening note: UserName IS the login
         (e.g. st00447), not a tag. USM owns writing it; we read it.
     #>
-    return (Get-AppVaultCredential -Name $script:AppVaultNameLocalMachineAdmin)
+    return (Get-AppVaultCredential -Name (Get-AppVaultLocalMachineAdminName))
+}
+
+function Get-AppVaultLocalMachineAdminName {
+    # The vault entry used as this machine's admin: local-machine/admin unless Netboot
+    # Services > TFTP picked another one (PXE config tftpAdminCreds = 'vault:<name>').
+    if (Get-Command Read-AppPxeBootConfig -ErrorAction SilentlyContinue) {
+        try {
+            $pick = [string](Read-AppPxeBootConfig).tftpAdminCreds
+            if ($pick -match '^vault:(.+)$') { return $Matches[1] }
+        } catch { }
+    }
+    return $script:AppVaultNameLocalMachineAdmin
 }
 
 function Get-AppVaultDeptCredential {
