@@ -32,7 +32,8 @@ if (-not (Get-Command Test-AppSidecarCommand -ErrorAction SilentlyContinue)) {
     }
 }
 
-$script:AppPxeBootTaskSequenceMaxCount = 8
+# Matches TS_MAX_SEQUENCES in the panel: five types now (2026-11-19), 8 was too few.
+$script:AppPxeBootTaskSequenceMaxCount = 24
 
 function Get-AppPxeBootTaskSequencesPath {
     Join-Path (Get-AppPxeBootStoreRoot) 'task-sequences.json'
