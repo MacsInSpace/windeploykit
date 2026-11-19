@@ -51,6 +51,7 @@ $libRoot = Join-Path $script:SidecarRoot 'lib'
 . (Join-Path $libRoot 'AppElevation.ps1')
 . (Join-Path $libRoot 'AppNativeProcess.ps1')
 . (Join-Path $libRoot 'AppSidecarJobs.ps1')
+. (Join-Path $libRoot 'AppSidecarWorkers.ps1')
 . (Join-Path $libRoot 'AppPluginGates.ps1')
 . (Join-Path $libRoot 'AppSharedSecretVault.ps1')
 . (Join-Path $libRoot 'LocalMachineCredentials.ps1')
@@ -101,7 +102,7 @@ function Handle-ApplyRuntimeConfig {
     foreach ($name in @('verboseLogging', 'verbosePowershell', 'skipHttpCertificateCheck')) {
         $cfg[$name] = [bool](Get-AppSidecarParam -Params $Params -Name $name)
     }
-    $script:AppState['RuntimeConfig'] = $cfg
+    $script:AppState['RuntimeConfig'] = [hashtable]::Synchronized($cfg)  # read by worker threads
     if (Test-AppSidecarCommand Set-AppHttpTlsPolicy) {
         Set-AppHttpTlsPolicy -SkipCertificateCheck ([bool]$cfg['skipHttpCertificateCheck'])
     }
@@ -116,31 +117,7 @@ function Handle-PrepareAppExit {
 }
 
 # --- Dispatch ---------------------------------------------------------------
-function Invoke-SidecarCommand {
-    param([int]$Id, [string]$Cmd, $Params)
-
-    Write-SidecarIpcBegin -Cmd $Cmd -Id $Id
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $outcome = 'ok'
-    try {
-        $handler = "Handle-$Cmd"
-        if (-not (Test-AppSidecarCommand $handler)) {
-            Write-SidecarLog "IPC: unknown command $Cmd ($Id)"
-            Write-SidecarError -Id $Id -Message "Unknown command: $Cmd" -Code 'UNKNOWN'
-            return
-        }
-        try {
-            & $handler -Id $Id -Params ($Params ?? @{})
-        } catch {
-            $outcome = 'error'
-            Write-SidecarLog "IPC: $Cmd failed - $($_.Exception.Message)"
-            Write-SidecarError -Id $Id -Message $_.Exception.Message -Code 'UNKNOWN'
-        }
-    } finally {
-        $sw.Stop()
-        Write-SidecarIpcComplete -Cmd $Cmd -Id $Id -ElapsedMs $sw.ElapsedMilliseconds -Outcome $outcome
-    }
-}
+# Invoke-SidecarCommand lives in lib/AppSidecarWorkers.ps1 so worker threads have it.
 
 function Initialize-SidecarHostBridge {
     # Pure .NET stdin pump: the reader thread has no runspace, so it must not
@@ -156,6 +133,11 @@ namespace WinDeployKitSidecar {
     public static class SidecarHost {
         public static readonly ConcurrentQueue<string> RequestLines = new ConcurrentQueue<string>();
         public static int StdinComplete;
+        // Worker threads (lib/AppSidecarWorkers.ps1): reads hold Gate for reading, the
+        // main thread takes it for writing around anything that changes state.
+        // OutLock keeps whole NDJSON lines (and log lines) from interleaving.
+        public static readonly ReaderWriterLockSlim Gate = new ReaderWriterLockSlim(LockRecursionPolicy.SupportsRecursion);
+        public static readonly object OutLock = new object();
 
         public static void StartStdinPump() {
             var t = new Thread(StdinPumpWorker) { IsBackground = true, Name = "windeploykit-sidecar-stdin" };
@@ -178,11 +160,18 @@ namespace WinDeployKitSidecar {
 
 function Invoke-SidecarDispatchOnce {
     try {
-        # Background housekeeping the panels depend on for progress events.
-        foreach ($job in @('Sync-AppAria2DirectDownloadJobs', 'Sync-AppVendorSccmCatalogRefreshJob', 'Start-AppVendorSccmCatalogAutoRefreshIfDue', 'Sync-AppPxeBootDriverPullThrough', 'Sync-AppEvalIsoCatalogRefreshJob', 'Start-AppEvalIsoCatalogRefreshIfDue', 'Sync-AppEvalIsoDownloadQueue', 'Sync-AppPxeBootInstallWimMounts', 'Sync-AppPxeBootDeployClientPublish', 'Sync-AppPxeBootIngestRoute', 'Sync-AppSidecarJobs')) {
+        Sync-AppSidecarWorkers
+        # Background housekeeping the panels depend on for progress events. It writes
+        # state, so it waits its turn behind in-flight worker reads (next tick, 40 ms).
+        $gate = [WinDeployKitSidecar.SidecarHost]::Gate
+        if ($gate.TryEnterWriteLock(0)) {
+          try {
+            foreach ($job in @('Sync-AppAria2DirectDownloadJobs', 'Sync-AppVendorSccmCatalogRefreshJob', 'Start-AppVendorSccmCatalogAutoRefreshIfDue', 'Sync-AppPxeBootDriverPullThrough', 'Sync-AppEvalIsoCatalogRefreshJob', 'Start-AppEvalIsoCatalogRefreshIfDue', 'Sync-AppEvalIsoDownloadQueue', 'Sync-AppPxeBootInstallWimMounts', 'Sync-AppPxeBootDeployClientPublish', 'Sync-AppPxeBootIngestRoute', 'Sync-AppSidecarJobs')) {
             if (Test-AppSidecarCommand $job) {
                 try { & $job | Out-Null } catch { }
             }
+            }
+          } finally { $gate.ExitWriteLock() }
         }
 
         $line = $null
@@ -210,7 +199,15 @@ function Invoke-SidecarDispatchOnce {
             Write-SidecarError -Id $id -Message 'Request had no cmd.' -Code 'UNKNOWN'
             return $true
         }
-        Invoke-SidecarCommand -Id $id -Cmd $cmd -Params $prm
+        if (Test-AppSidecarParallelCommand -Cmd $cmd) {
+            if ($script:AppSidecarWorkersOpen -and (Start-AppSidecarWorkerRequest -Id $id -Cmd $cmd -Params $prm)) { return $true }
+            $gate.EnterReadLock()
+            try { Invoke-SidecarCommand -Id $id -Cmd $cmd -Params $prm } finally { $gate.ExitReadLock() }
+        } else {
+            # Changes state: waits for in-flight reads, and none start until it is done.
+            $gate.EnterWriteLock()
+            try { Invoke-SidecarCommand -Id $id -Cmd $cmd -Params $prm } finally { $gate.ExitWriteLock() }
+        }
         return $true
     } catch {
         Write-SidecarLog "Dispatch error: $($_.Exception.Message)"
@@ -228,6 +225,11 @@ try {
     # foreign-machine store degrades credential features rather than blocking boot.
     # Contract: one vault name 'shared', no reset, no prompt, no OS credential UI.
     [void](Initialize-AppSharedSecretVault -ProjectRoot $script:AppSidecarProjectRoot)
+
+    # Worker threads for read-only queries. They load in the background and start
+    # taking work once the warm-up below has built the store (first-run writes done).
+    $libOrder = @(Select-String -LiteralPath $PSCommandPath -Pattern "^\. \(Join-Path \`$libRoot '([^']+)'\)" | ForEach-Object { $_.Matches[0].Groups[1].Value })
+    Initialize-AppSidecarWorkers -LibOrder $libOrder
 
     $script:AppState.IsReady = $true
     $script:AppState.Lifecycle = 'ready'
@@ -255,7 +257,18 @@ try {
         if ([WinDeployKitSidecar.SidecarHost]::StdinComplete -ne 0 -and -not $handled) { break }
         if (-not $handled) {
             # Idle: spend it on the warm-up queue rather than sleeping through it.
-            if (-not (Invoke-AppSidecarWarmupStep)) { [System.Threading.Thread]::Sleep(40) }
+            $gate = [WinDeployKitSidecar.SidecarHost]::Gate
+            $warmed = $false
+            if ($gate.TryEnterWriteLock(0)) {
+                try { $warmed = Invoke-AppSidecarWarmupStep } finally { $gate.ExitWriteLock() }
+            }
+            if (-not $warmed) {
+                if (-not $script:AppSidecarWorkersOpen -and $script:AppSidecarWorkers.Count -gt 0 -and $script:AppSidecarWarmupSteps.Count -eq 0) {
+                    $script:AppSidecarWorkersOpen = $true
+                    Write-SidecarLog 'workers: warm-up done - read-only queries now run in parallel'
+                }
+                [System.Threading.Thread]::Sleep(40)
+            }
         }
     }
 } catch {
@@ -266,6 +279,7 @@ try {
     # not by parent, so a second sidecar - a test harness, a second window - used to
     # stop the running app's imaging services on its way out (caught 2026-08-24 doing
     # exactly that to a live PXE server).
+    try { if (Get-Command Stop-AppSidecarWorkers -ErrorAction SilentlyContinue) { Stop-AppSidecarWorkers } } catch { }
     try { if (Get-Command Stop-AppSidecarJobs -ErrorAction SilentlyContinue) { Stop-AppSidecarJobs } } catch { }
     if ($script:AppSidecarStartedPxeServices) {
         try { if (Get-Command Stop-AppPxeBootServices -ErrorAction SilentlyContinue) { Stop-AppPxeBootServices | Out-Null } } catch { }

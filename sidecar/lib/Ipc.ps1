@@ -68,9 +68,17 @@ function Write-SidecarStdoutLine {
     } catch { }
     $payload = $Text + [Environment]::NewLine
     $bytes = $script:SidecarStdoutUtf8.GetBytes($payload)
-    $stdout = [Console]::OpenStandardOutput()
-    $stdout.Write($bytes, 0, $bytes.Length)
-    $stdout.Flush()
+    # Worker threads answer too: one whole line at a time (child jobs have no host type).
+    $hostType = 'WinDeployKitSidecar.SidecarHost' -as [type]
+    $taken = $false
+    if ($hostType) { [System.Threading.Monitor]::Enter($hostType::OutLock, [ref]$taken) }
+    try {
+        $stdout = [Console]::OpenStandardOutput()
+        $stdout.Write($bytes, 0, $bytes.Length)
+        $stdout.Flush()
+    } finally {
+        if ($taken) { [System.Threading.Monitor]::Exit($hostType::OutLock) }
+    }
 }
 
 # While Start-SidecarBootstrap runs on the main runspace thread, stdin is still
@@ -251,7 +259,14 @@ function Write-SidecarLog {
     # Same line to disk. Redacted identically - Protect-AppSidecarLogText already ran.
     if ($null -eq $script:AppSidecarLogWriter) { [void](Get-AppSidecarLogFilePath) }
     if ($script:AppSidecarLogWriter) {
-        try { $script:AppSidecarLogWriter.WriteLine("[$ts] $safe") } catch { $script:AppSidecarLogWriter = $null }
+        $hostType = 'WinDeployKitSidecar.SidecarHost' -as [type]
+        $taken = $false
+        try {
+            if ($hostType) { [System.Threading.Monitor]::Enter($hostType::OutLock, [ref]$taken) }
+            $script:AppSidecarLogWriter.WriteLine("[$ts] $safe")
+        } catch { $script:AppSidecarLogWriter = $null } finally {
+            if ($taken) { [System.Threading.Monitor]::Exit($hostType::OutLock) }
+        }
     }
 }
 
