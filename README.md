@@ -217,6 +217,7 @@ push; the two live boot tests are opt-in and need Homebrew QEMU.
 | `test-task-sequence-library.ps1` / `-accounts.ps1` | The Windows step library and the unattend account, first-boot batch and Script by URL step |
 | `test-linux-install-report.ps1` | Install feedback: the GET form of the imaging-log ingest against the real listener, and the Linux reporter script driven under `sh` |
 | `test-deploy-overlay.ps1`, `test-install-images.ps1`, `test-eval-iso-catalog.ps1`, `test-server-eval-conversion.ps1`, `test-storage-policy.ps1` | Boot-image overlay, install.wim inventory, evaluation catalog and conversion, the storage split |
+| `test-library-root.ps1` | The ISO & driver root: background jobs inherit it, the write check, the macOS imaging-account script, the empty ISO sweep |
 | `test-linux-iso-boot-qemu.sh` | Live: boots the generated menu in QEMU, tiers up to an unattended Debian or Ubuntu install from a published sequence |
 | `test-boot-chain-vm.sh` | Live: the Windows iPXE -> wimboot chain in a VM |
 

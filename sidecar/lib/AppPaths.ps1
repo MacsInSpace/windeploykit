@@ -207,6 +207,39 @@ function Get-AppImageLibraryRoot {
     $root
 }
 
+function Assert-AppImageLibraryWritable {
+    <#
+    .SYNOPSIS
+        Throw a plain-words error when this user cannot write the ISO & driver root.
+    .NOTES
+        A root in another user's ~/Public opens fine for an admin but is read-only to
+        them, and every service start writes into it. Checked before the macOS admin
+        prompt, so a start that cannot work never asks for a password. The existing
+        index.json is opened too: a moved library can have a writable folder and
+        files that still belong to the old owner.
+    #>
+    param([string]$Root)
+    if ([string]::IsNullOrWhiteSpace($Root)) { $Root = Get-AppImageLibraryRoot -NoCreate }
+    try {
+        if (-not (Test-Path -LiteralPath $Root)) {
+            $null = New-Item -Path $Root -ItemType Directory -Force -ErrorAction Stop
+        }
+        foreach ($dir in @($Root) + @('Drivers', 'TaskSequences', 'Scripts', 'Tools' | ForEach-Object { Join-Path $Root $_ })) {
+            if (-not (Test-Path -LiteralPath $dir)) { continue }
+            $probe = Join-Path $dir ('.write-test-' + [Guid]::NewGuid().ToString('N'))
+            [IO.File]::WriteAllText($probe, '')
+            [IO.File]::Delete($probe)
+        }
+        $index = Join-Path (Join-Path $Root 'Drivers') 'index.json'
+        if (Test-Path -LiteralPath $index) {
+            [IO.File]::Open($index, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite).Dispose()
+        }
+    } catch {
+        $inner = $_.Exception.GetBaseException().Message
+        throw "The ISO & driver root '$Root' is not writable by '$([Environment]::UserName)'. Choose another folder in Settings > Downloads, or give this user write access. ($inner)"
+    }
+}
+
 function Get-AppImageLibraryPaths {
     param([string]$Root)
     if ([string]::IsNullOrWhiteSpace($Root)) {

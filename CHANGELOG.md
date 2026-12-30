@@ -35,6 +35,20 @@ The format follows Keep a Changelog; the repository is ASCII-only, so are these 
 
 ### Fixed
 
+- **Netboot with a second Mac user.** Four faults found when one account opened
+  another's library (2026-12-30):
+  - A background Start ignored the chosen ISO & driver root and served the default
+    one. Every background job is now handed the root.
+  - The `Deploy$` share was never created for the second user: macOS refuses a
+    duplicate full name, so the imaging account was left as a stub and `pwpolicy`
+    crashed on it. The full name now carries the account name, a stub is cleared, and
+    a refused account is reported. A failed login check is retried on the next Start
+    instead of being trusted for a week.
+  - A root this user cannot write now says so before the administrator password is
+    asked for, and before a Restart stops anything.
+  - The stale ISO mount sweep failed when no ISO was mounted (`LiveTokens`).
+  Gate: `scripts/test-library-root.ps1`.
+
 - **A Linux task sequence read "pending save" for ever.** The panel checked for
   `<id>.xml` only; a Debian sequence publishes `<id>.cfg` and an Ubuntu one an
   autoinstall. It now checks the name the platform actually publishes.

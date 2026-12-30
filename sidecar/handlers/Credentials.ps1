@@ -107,6 +107,11 @@ function Handle-PrefetchMacOsAdminCredential {
     $purpose = Get-AppSidecarParam -Params $Params -Name 'purpose'
     if ([string]::IsNullOrWhiteSpace($purpose)) { $purpose = 'pxe' }
     if ($purpose -notin @('pxe', 'general')) { $purpose = 'pxe' }
+    # 'pxe' always precedes a start or restart. Do not ask for a password that cannot help.
+    if ($purpose -eq 'pxe') {
+        Set-AppImageLibraryRuntimeRootFromParams -Params $Params
+        Assert-AppImageLibraryWritable
+    }
     $started = $false
     if (Test-AppSidecarCommand Start-AppMacOsAdminCredentialPrefetch) {
         $state = Start-AppMacOsAdminCredentialPrefetch -Purpose $purpose

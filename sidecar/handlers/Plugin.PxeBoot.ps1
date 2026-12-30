@@ -164,6 +164,8 @@ function Handle-StartPxeBootServices {
     $httpOnly = Get-AppSidecarParam -Params $Params -Name 'httpOnly'
     $tftpOnly = Get-AppSidecarParam -Params $Params -Name 'tftpOnly'
     $minimal = Get-AppSidecarParam -Params $Params -Name 'minimal'
+    # Before the admin prompt, and before a job is started.
+    if (-not $minimal) { Assert-AppImageLibraryWritable }
     # Off the dispatch thread wherever possible: a start is 5-16s of mounts, daemons
     # and share provisioning, and while it ran every other panel queued behind it.
     # The one case that cannot move is a macOS box with no saved admin password - that
@@ -220,6 +222,7 @@ function Handle-UpdatePxeBootDeploymentShare {
     #>
     param([int]$Id, $Params)
     Set-AppImageLibraryRuntimeRootFromParams -Params $Params
+    Assert-AppImageLibraryWritable
     Write-SidecarResponse -Id $Id -Data (Update-AppPxeBootDeploymentShare)
 }
 
@@ -250,6 +253,8 @@ function Handle-RestartPxeBootServices {
             return
         }
     }
+    # Before the stop half: a restart that cannot start again must not stop anything.
+    Assert-AppImageLibraryWritable
     $canBackground = (Test-AppSidecarCommand Start-AppSidecarJob) -and -not (Test-AppPxeBootServiceStartNeedsPrompt)
     $data = if ($canBackground) {
         # As in Start: the ingest listener must outlive the child, so it is started (or

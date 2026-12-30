@@ -1297,7 +1297,7 @@ export function PxeWorkspace({
       return true;
     }
     try {
-      await sidecar.invoke("PrefetchMacOsAdminCredential", { purpose: "pxe" });
+      await sidecar.invoke("PrefetchMacOsAdminCredential", await pxeSidecarParams({ purpose: "pxe" }));
       return true;
     } catch (e) {
       toast.error(PLUGIN_TITLE, e instanceof Error ? e.message : String(e));

@@ -14,7 +14,9 @@
 # a reaper on the housekeeping tick emits one event the panels all understand.
 #
 # A command may only be backgrounded when both of these hold:
-#   - it needs nothing from the parent's in-memory state (the child re-reads from disk)
+#   - it needs nothing from the parent's in-memory state (the child re-reads from disk).
+#     The one exception is the ISO & driver root: only the frontend stores it, so every
+#     job is handed the parent's current value.
 #   - it raises no GUI prompt (a child process cannot own the macOS admin dialog)
 # Everything else stays inline. That rule is the whole contract.
 
@@ -25,7 +27,8 @@ param(
     [Parameter(Mandatory)][string]$SidecarRoot,
     [Parameter(Mandatory)][string]$ResultPath,
     [Parameter(Mandatory)][string]$FunctionName,
-    [string]$ArgumentsPath = ''
+    [string]$ArgumentsPath = '',
+    [string]$ImageLibraryRoot = ''
 )
 $ErrorActionPreference = 'Stop'
 try {
@@ -33,6 +36,9 @@ try {
     # Whole lib tree: a job function is free to call anything the parent could, and
     # ~800ms of dot-sourcing is nothing against work measured in seconds.
     Get-ChildItem -LiteralPath (Join-Path $SidecarRoot 'lib') -Filter '*.ps1' | ForEach-Object { . $_.FullName }
+    # Without this the child fell back to the default root and served the wrong library.
+    $script:AppState = @{ RuntimeConfig = @{} }
+    if ($ImageLibraryRoot) { Set-AppImageLibraryRuntimeRoot -Root $ImageLibraryRoot }
     if (Get-Command Initialize-AppSharedSecretVault -ErrorAction SilentlyContinue) {
         [void](Initialize-AppSharedSecretVault -ProjectRoot $projectRoot)
     }
@@ -89,6 +95,8 @@ function Start-AppSidecarJob {
     $procArgs = @('-NoProfile', '-NonInteractive', '-File', $runnerPath,
         '-SidecarRoot', [string]$script:SidecarRoot, '-ResultPath', $resultPath, '-FunctionName', $FunctionName)
     if ($argsPath) { $procArgs += @('-ArgumentsPath', $argsPath) }
+    $libraryRoot = [string](Get-AppImageLibraryRoot -NoCreate)
+    if ($libraryRoot) { $procArgs += @('-ImageLibraryRoot', $libraryRoot) }
     $proc = Start-AppNativeProcess -FilePath $pwsh -Arguments $procArgs
     $script:AppSidecarJobs[$Name] = @{
         jobId      = $jobId

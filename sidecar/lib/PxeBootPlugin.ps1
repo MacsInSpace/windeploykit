@@ -8300,7 +8300,18 @@ P='$p'
 ROOT='$rootEsc'
 SHARE='$name'
 if ! id "`$U" >/dev/null 2>&1; then
-  sysadminctl -addUser "`$U" -fullName "$(Get-AppProductDisplayName) imaging throwaway SMB" -password "`$P" -home /var/empty -shell /usr/bin/false
+  # A record that id cannot resolve is a stub from a refused addUser (below): clear it.
+  case "`$U" in smimg*) dscl . -delete "/Users/`$U" >/dev/null 2>&1 || true ;; esac
+  # The full name carries the account name because macOS refuses a duplicate one, and
+  # a second Mac user running this app already owns the plain name. sysadminctl exits 0
+  # when it refuses, so check: the dscl -create lines below would otherwise mint a stub
+  # with no UID, which crashes pwpolicy (field, 2026-12-30).
+  sysadminctl -addUser "`$U" -fullName "$(Get-AppProductDisplayName) imaging throwaway SMB `$U" -password "`$P" -home /var/empty -shell /usr/bin/false
+  dsmemberutil flushcache || true
+  if ! id "`$U" >/dev/null 2>&1; then
+    echo SM_SMB_ACCOUNT_FAILED
+    exit 1
+  fi
 fi
 dscl . -create "/Users/`$U" IsHidden 1
 dscl . -create "/Users/`$U" NFSHomeDirectory /var/empty
@@ -8313,8 +8324,13 @@ if ! smbutil view "//WORKGROUP;`$U:`$P@127.0.0.1" >/dev/null 2>&1; then
   #    on pwpolicy - a silent failure here was how the hash quietly vanished.
   # 2. Service ACL: when com.apple.access_smb exists, smbd rejects any account
   #    not in it ("account restrictions" in WinPE) - admit the throwaway.
-  pwpolicy -u "`$U" -sethashtypes SMB-NT on
-  dscl . -passwd "/Users/`$U" "`$P"
+  #    If it does fail, say so and leave the password alone (a reset without the
+  #    hash type drops the SMB-NT hash), but still publish the share.
+  if pwpolicy -u "`$U" -sethashtypes SMB-NT on; then
+    dscl . -passwd "/Users/`$U" "`$P"
+  else
+    echo SM_SMB_PWPOLICY_FAILED
+  fi
   if dscl . -read /Groups/com.apple.access_smb >/dev/null 2>&1; then
     dseditgroup -o edit -a "`$U" -t user com.apple.access_smb || true
     dsmemberutil flushcache || true
@@ -8341,6 +8357,9 @@ echo SM_SMB_OK
     # sysadminctl / pwpolicy fail with eDSPermissionError under osascript's restricted
     # elevated context, so privileged execution must not go through AppleScript.
     $out = Invoke-AppMacOsAdminShellCommand -ShellCommand $script -AllowFailure
+    if ($out -match 'SM_SMB_PWPOLICY_FAILED') {
+        Write-SidecarLog "PXE boot: WARNING - pwpolicy could not enable the SMB-NT hash for $u"
+    }
     if ($out -match 'SM_SMB_OK') {
         if ($out -match 'SM_SMB_REMEDIATED') {
             Write-SidecarLog "PXE boot: throwaway SMB account $u failed local auth - remediated (SMB-NT hash + service-ACL membership) and re-verified OK"
@@ -8348,6 +8367,8 @@ echo SM_SMB_OK
             Write-SidecarLog "PXE boot: WARNING - throwaway SMB account $u STILL fails local SMB auth after remediation; WinPE Deploy`$ mounts will fail (see AGENT_NOTES_WINPE_SMB_AUTH_MACOS.md)"
         }
         Write-SidecarLog "PXE boot: macOS SMB share $name -> $Root (read-only, guest off; auth WORKGROUP\$u)"
+        # Broken auth is not "verified": no marker, so the next Start tries again.
+        if ($out -match 'SM_SMB_AUTH_BROKEN') { return $true }
         try {
             (@{ root = $Root; user = $u; share = $name; verifiedAt = [DateTime]::UtcNow.ToString('o') } | ConvertTo-Json) |
                 Set-Content -LiteralPath $markerPath -Encoding UTF8
@@ -8571,6 +8592,7 @@ function Start-AppPxeBootServices {
     )
     # Whatever the badges say next must reflect what we are about to do.
     Clear-AppPxeBootMemo
+    if (-not $Minimal) { Assert-AppImageLibraryWritable }
     $cfg = Read-AppPxeBootConfig
     $startHttp = -not $TftpOnly
     $startTftp = -not $HttpOnly
@@ -9923,7 +9945,7 @@ function Ensure-AppPxeBootDebianNetbootInitrd {
 }
 
 function Clear-AppPxeBootStaleIsoMountDirs {
-    param([Parameter(Mandatory)][System.Collections.Generic.HashSet[string]]$LiveTokens)
+    param([Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.HashSet[string]]$LiveTokens)
     # Migration + housekeeping sweep. The ONLY directories that belong under .mounts are the
     # current ISO tokens (<slug>-<hash>). Anything else is debris: a legacy pre-token mount
     # named after the raw ISO base (e.g. ".mounts/Windows 11"), an ISO that has since left the
