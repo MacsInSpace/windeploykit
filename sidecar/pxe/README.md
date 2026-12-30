@@ -56,6 +56,9 @@ git add vendor/binaries/pxe-secure-boot-x64/ sidecar/pxe/x86_64-sb/
 
 Option 67 must be **`x86_64-sb/shimx64.efi`** (not `x86_64-sb/ipxe.efi`). The whole `x86_64-sb/` tree is copied to `tftp/x86_64-sb/`; `autoexec.ipxe` is mirrored there on sync.
 
+Some older UEFI firmware (Dell T620) loses the folder, so the shim asks for `ipxe.efi` at the
+TFTP root. A copy of `x86_64-sb/snponly.efi` is staged there under that name.
+
 **Config defaults** (`config.json`):
 - **`defaultBootWim`** - the WIM PXE clients auto-boot (wimboot)
 

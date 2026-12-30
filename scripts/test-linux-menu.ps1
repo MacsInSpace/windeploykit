@@ -264,6 +264,28 @@ Check 'a directory that is not a complete pair reads as nothing' {
     $null -eq (Read-AppPxeBootDebianNetbootPair -DirName 'no-such-pair-amd64')
 }
 
+# Proxmox VE: recognised off a mounted tree, whole ISO handed over as /proxmox.iso.
+$pveTree = Join-Path ([IO.Path]::GetTempPath()) ('wdk-pve-' + [Guid]::NewGuid().ToString('N'))
+try {
+    $null = New-Item -ItemType Directory -Path (Join-Path $pveTree 'boot')
+    foreach ($f in @('linux26', 'initrd.img')) { Set-Content -LiteralPath (Join-Path $pveTree "boot/$f") -Value 'x' }
+    $null = New-Item -ItemType Directory -Path (Join-Path $pveTree '.disk')
+    Set-Content -LiteralPath (Join-Path $pveTree '.disk/info') -Value "RELEASE='9.3'"
+    $pve = Resolve-AppPxeBootMountLinuxBoot -MountPath $pveTree -IsoFileName 'proxmox-ve_9.3-1.iso'
+    Check 'Proxmox: readable menu label' { $pve.label -eq 'Proxmox VE 9.3-1 amd64 installer' }
+    Check 'Proxmox: ISO layout recognised' { $pve -and $pve.platform -eq 'proxmox' -and $pve.arch -eq 'amd64' }
+    $pveEntry = @{
+        id = 'lnx_proxmox_ve_9_3_1'; isoFileName = 'proxmox-ve_9.3-1.iso'; label = $pve.label; codename = ''; arch = 'amd64'
+        kernelHttpRel = 'iso-mount/tok/boot/linux26'; initrdHttpRel = 'iso-mount/tok/boot/initrd.img'
+        isoInitrdName = $pve.isoInitrdName; isoHttpRel = $pve.isoHttpRel
+        kernelArgs = $pve.kernelArgs; installMode = 'iso'; note = ''; platform = 'proxmox'
+    }
+    $pveLines = @(Get-AppPxeBootLinuxMenuHandlerLines -Entries @($pveEntry) -Sequences @())
+    $first = [array]::IndexOf($pveLines, 'initrd ${http_base}/iso-mount/tok/boot/initrd.img')
+    $second = [array]::IndexOf($pveLines, 'initrd ${http_base}/iso/proxmox-ve_9.3-1.iso /proxmox.iso')
+    Check 'Proxmox: the ISO follows its initrd as /proxmox.iso' { $first -ge 0 -and $second -eq ($first + 1) }
+} finally { Remove-Item -LiteralPath $pveTree -Recurse -Force -ErrorAction SilentlyContinue }
+
 if ($script:fail -gt 0) {
     Write-Host "linux menu: $($script:fail) check(s) failed" -ForegroundColor Red
     exit 1

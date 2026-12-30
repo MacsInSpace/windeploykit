@@ -604,7 +604,8 @@ function Sync-AppPxeBootBundledArchTftpTrees {
         its shim hash changed, so a Secure Boot client asking for x86_64-sb/shimx64.efi
         404'd outright (USM 640f5bb; handover 2026-08-21).
 
-        NEVER touches the TFTP ROOT files. tftp/snponly.efi is the BYTE-PATCHED build
+        NEVER touches the TFTP ROOT files (ipxe.efi there is Sync-AppPxeBootShimRootLoader's).
+        tftp/snponly.efi is the BYTE-PATCHED build
         (embedded unofficial.wan fallback removed) and upstream ships root-level symlinks
         pointing at the UNPATCHED x86_64/snponly.efi - staging the root would silently
         re-arm the exact behaviour the patch removes. Root assets stay owned by
@@ -666,6 +667,30 @@ function Sync-AppPxeBootBundledArchTftpTrees {
     return $changed
 }
 
+function Sync-AppPxeBootShimRootLoader {
+    <#
+    .SYNOPSIS
+        Put the shim's second stage at the TFTP root as ipxe.efi.
+    .NOTES
+        x86_64-sb/shimx64.efi loads ipxe.efi from its own folder, but some UEFI firmware
+        drops the folder, so the shim asks for /ipxe.efi and stops at "Not Found" (Dell
+        PowerEdge T620, 2026-12-30). The file is the signed snponly build, so the shim
+        accepts it with Secure Boot on and it uses the NIC the firmware just booted from.
+        x64 only: an arm64 shim that loses its folder asks for the same name.
+    #>
+    $srcRoot = Get-AppPxeBootBundledArchRoot
+    if (-not $srcRoot) { return $false }
+    $src = Join-Path (Join-Path $srcRoot 'x86_64-sb') 'snponly.efi'
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { return $false }
+    $dest = Join-Path (Get-AppPxeBootLayoutPaths).tftpRoot 'ipxe.efi'
+    $srcItem = Get-Item -LiteralPath $src -Force
+    $destItem = Get-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+    if ($destItem -and $destItem.Length -eq $srcItem.Length -and $destItem.LastWriteTimeUtc -eq $srcItem.LastWriteTimeUtc) { return $false }
+    Copy-Item -LiteralPath $src -Destination $dest -Force
+    Write-SidecarLog 'PXE boot: staged ipxe.efi at the TFTP root for firmware that drops the shim folder'
+    return $true
+}
+
 function Sync-AppPxeBootBundledSecureBootTftp {
     # Back-compat shim: Secure Boot staging is now part of the all-arch sync.
     return (Sync-AppPxeBootBundledArchTftpTrees)
@@ -680,10 +705,11 @@ function Sync-AppPxeBootBundledBootAssets {
     $snponly = Sync-AppPxeBootBundledSnponly
     $wimboot = Sync-AppPxeBootBundledWimboot
     $archTrees = Sync-AppPxeBootBundledArchTftpTrees
+    $shimLoader = Sync-AppPxeBootShimRootLoader
     if ($archTrees) {
         Write-AppPxeBootTftpAutoexecScript | Out-Null
     }
-    return ($snponly -or $wimboot -or $archTrees)
+    return ($snponly -or $wimboot -or $archTrees -or $shimLoader)
 }
 
 function Test-AppPxeBootWimIsMdtLiteTouch {
@@ -2218,6 +2244,9 @@ function Get-AppPxeBootLinuxBootInventory {
             $installMode = 'casper'
             $note = 'Installer: Ubuntu live server - the ISO streams from this machine, packages from the Ubuntu archive'
         }
+        if ($platform -eq 'proxmox') {
+            $note = 'Installer: Proxmox VE - loads the whole ISO into memory first, allow a few minutes'
+        }
         # Debian installer media: the ISO's own initrd is the CD-ROM flavour and cannot find
         # its media over PXE. With the matching netboot initrd fetched, boot THAT initrd
         # (kernel still off the ISO) and point the installer at the Debian mirror - the
@@ -2237,6 +2266,8 @@ function Get-AppPxeBootLinuxBootInventory {
                 label         = [string]$linux.label
                 kernelHttpRel = "iso-mount/$token/$([string]$linux.kernelRel)"
                 initrdHttpRel = $initrdHttpRel
+                isoInitrdName = [string]$linux.isoInitrdName
+                isoHttpRel    = [string]$linux.isoHttpRel
                 kernelArgs    = $kernelArgs
                 installMode   = $installMode
                 note          = $note
@@ -2480,6 +2511,11 @@ function Get-AppPxeBootLinuxIpxeBlock {
     $argStr = if ($kernelArgs) { " $kernelArgs" } else { '' }
     [void]$block.Add("kernel `${http_base}/$([string]$Entry.kernelHttpRel) initrd=$initrdName$argStr")
     [void]$block.Add("initrd `${http_base}/$([string]$Entry.initrdHttpRel)")
+    if ($Entry.ContainsKey('isoInitrdName') -and [string]$Entry.isoInitrdName) {
+        # The trailing path makes iPXE wrap the file in a cpio header, so the kernel
+        # unpacks it into the initramfs at /<name>.
+        [void]$block.Add("initrd `${http_base}/$([string]$Entry.isoHttpRel) /$([string]$Entry.isoInitrdName)")
+    }
     [void]$block.Add('boot')
     [void]$block.Add('imgfree')
     return @($block)
@@ -4656,6 +4692,7 @@ function Get-AppPxeBootIsoInventory {
 function Get-AppPxeBootLinuxInstallNote {
     # One line for the ISO list: what booting this entry will actually do.
     param([Parameter(Mandatory)]$Linux)
+    if ([string]$Linux.platform -eq 'proxmox') { return 'installs from this ISO (Proxmox VE; the machine loads the whole ISO into memory)' }
     if ([string]$Linux.platform -eq 'ubuntu') { return 'installs from this ISO (Ubuntu live server; a task sequence makes it unattended)' }
     $netboot = $Linux.netboot
     if (-not $netboot) { return $null }
@@ -9334,6 +9371,11 @@ $script:AppPxeBootLinuxIsoLayouts = @(
     # handler names one: an empty cloud-config for Interactive, the seed's user-data for
     # a task sequence (Add-AppPxeBootUbuntuAutoinstallKernelArgs replaces it).
     @{ id = 'ubuntu-live-server';         platform = 'ubuntu'; arch = '';      kernel = 'casper/vmlinuz';      initrd = 'casper/initrd';             suffix = 'installer';              kernelArgs = 'ip=dhcp url=${http_base}/{isoUrl} cloud-config-url=${http_base}/linux/ubuntu/cloud-config-none' }
+    # Proxmox VE: the installer's init takes its media from /proxmox.iso inside the
+    # initramfs when there is no CD, so iPXE loads the whole ISO as a second initrd under
+    # that name (isoInitrdName). The machine needs RAM for the ISO twice over - 8 GB is safe.
+    # kernelArgs are the ISO's own GRUB entry.
+    @{ id = 'proxmox-ve';                 platform = 'proxmox'; arch = 'amd64'; kernel = 'boot/linux26';       initrd = 'boot/initrd.img';           suffix = 'amd64 installer';        kernelArgs = 'ro ramdisk_size=16777216 rw quiet splash=silent'; isoInitrdName = 'proxmox.iso' }
 )
 
 function Get-AppPxeBootLinuxIsoLabel {
@@ -9348,7 +9390,10 @@ function Get-AppPxeBootLinuxIsoLabel {
     # and fall back to the file stem. Menu text is ASCII-only: iPXE draws it raw.
     $base = ''
     $infoPath = Join-Path $MountPath '.disk/info'
-    if (Test-Path -LiteralPath $infoPath -PathType Leaf) {
+    if ($IsoFileName -match '^proxmox-ve_(\d[\d.]*-\d+)') {
+        # Its .disk/info is shell variables (RELEASE='9.3'), not a product name.
+        $base = "Proxmox VE $($Matches[1])"
+    } elseif (Test-Path -LiteralPath $infoPath -PathType Leaf) {
         try {
             $info = [string](Get-Content -LiteralPath $infoPath -Raw -ErrorAction Stop)
             $firstLine = [string](@($info -split "`n") | Select-Object -First 1)
@@ -9404,6 +9449,8 @@ function Resolve-AppPxeBootMountLinuxBoot {
             initrdRel  = [string]$layout.initrd
             kernelPath = $kernel
             initrdPath = $initrd
+            isoInitrdName = $(if ($layout.ContainsKey('isoInitrdName')) { [string]$layout.isoInitrdName } else { '' })
+            isoHttpRel = $isoUrl
             kernelArgs = ([string]$layout.kernelArgs).Replace('{token}', $token).Replace('{isoUrl}', $isoUrl)
             # Filled in by the mount pass: codename from the ISO's dists/ tree (Debian and
             # Ubuntu alike), netboot = the Debian companion initrd record. Same keys for

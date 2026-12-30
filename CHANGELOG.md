@@ -7,6 +7,10 @@ The format follows Keep a Changelog; the repository is ASCII-only, so are these 
 
 ### Added
 
+- **Proxmox VE ISOs boot from the menu.** The installer's kernel and initrd come off the
+  mounted ISO and iPXE hands it the whole ISO as `/proxmox.iso`, where its init looks
+  when there is no CD. The machine needs about 8 GB of RAM. Installed Proxmox VE 9.3-1
+  on a Dell T620 this way.
 - **Install feedback for Linux task sequences.** A Debian or Ubuntu install now shows
   up under PXE boot > imaging clients the way a WinPE deploy does. The menu handler
   pings the imaging log before it fetches the kernel (keyed by SMBIOS serial, or the
@@ -35,6 +39,9 @@ The format follows Keep a Changelog; the repository is ASCII-only, so are these 
 
 ### Fixed
 
+- **Secure Boot shim on older UEFI firmware.** A Dell T620 loaded
+  `x86_64-sb/shimx64.efi`, then asked for `ipxe.efi` at the TFTP root and stopped. The
+  signed loader is now staged there too.
 - **Netboot with a second Mac user.** Four faults found when one account opened
   another's library (2026-12-30):
   - A background Start ignored the chosen ISO & driver root and served the default

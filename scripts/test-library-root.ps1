@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     The ISO & driver root: background jobs inherit it, an unwritable one is refused in
-    plain words, the macOS imaging-account script, and the empty ISO mount sweep.
+    plain words, the macOS imaging-account script, the empty ISO mount sweep, and the shim loader at the TFTP root.
 .DESCRIPTION
     Uses scratch folders only. The root script is captured and run under bash with
     every system command replaced by a stub, so no account or share is touched.
@@ -67,6 +67,14 @@ try {
     $threw = $null
     try { Clear-AppPxeBootStaleIsoMountDirs -LiveTokens ([System.Collections.Generic.HashSet[string]]::new()) } catch { $threw = $_.Exception.Message }
     Check "sweep accepts no live ISOs ($threw)" ($null -eq $threw)
+
+    # The shim's second stage at the TFTP root, for firmware that drops the folder.
+    $tftp = (Get-AppPxeBootLayoutPaths).tftpRoot
+    $null = New-Item -ItemType Directory -Path $tftp -Force
+    $firstSync = Sync-AppPxeBootShimRootLoader
+    $signed = (Get-FileHash -LiteralPath (Join-Path $script:SidecarRoot 'pxe/x86_64-sb/snponly.efi')).Hash
+    Check 'shim loader staged as tftp/ipxe.efi (signed build)' ($firstSync -and (Get-FileHash -LiteralPath (Join-Path $tftp 'ipxe.efi')).Hash -eq $signed)
+    Check 'shim loader is not copied again when unchanged' (-not (Sync-AppPxeBootShimRootLoader))
 
     # 4. The root script, with every system command stubbed.
     if ($IsMacOS) {
