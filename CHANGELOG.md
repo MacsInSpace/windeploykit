@@ -39,6 +39,9 @@ The format follows Keep a Changelog; the repository is ASCII-only, so are these 
 
 ### Fixed
 
+- **Boot menu emptied by a TFTP-only start.** Starting TFTP by itself, or rewriting the
+  menu after a background start, lost the list of mounted ISOs. Clients got "No boot WIM
+  or Linux ISO" and an iPXE prompt.
 - **Secure Boot shim on older UEFI firmware.** A Dell T620 loaded
   `x86_64-sb/shimx64.efi`, then asked for `ipxe.efi` at the TFTP root and stopped. The
   signed loader is now staged there too.

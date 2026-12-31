@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
     The ISO & driver root: background jobs inherit it, an unwritable one is refused in
-    plain words, the macOS imaging-account script, the empty ISO mount sweep, and the shim loader at the TFTP root.
+    plain words, the macOS imaging-account script, the empty ISO mount sweep,
+    the shim loader at the TFTP root, and a boot menu that keeps its Linux ISOs.
 .DESCRIPTION
     Uses scratch folders only. The root script is captured and run under bash with
     every system command replaced by a stub, so no account or share is touched.
@@ -75,6 +76,48 @@ try {
     $signed = (Get-FileHash -LiteralPath (Join-Path $script:SidecarRoot 'pxe/x86_64-sb/snponly.efi')).Hash
     Check 'shim loader staged as tftp/ipxe.efi (signed build)' ($firstSync -and (Get-FileHash -LiteralPath (Join-Path $tftp 'ipxe.efi')).Hash -eq $signed)
     Check 'shim loader is not copied again when unchanged' (-not (Sync-AppPxeBootShimRootLoader))
+
+    # The menu keeps its Linux ISOs when a process that mounted nothing writes it. Real
+    # tiny ISO, real mount in the scratch library; servers, share and prompt are stubs.
+    if ($IsMacOS) {
+        function Start-AppMacOsAdminCredentialPrefetch { param($Purpose) $null }
+        function Start-AppPxeBootHttpServer { param($HttpRoot, $Port, $InterfaceId, $IngestPort) $true }
+        function Start-AppPxeBootTftpServer { param($TftpRoot, $InterfaceId, $Tftpd64Path, $Mode) $true }
+        function Get-AppPxeBootImageLibraryShareStatus { @{ tccBlocked = $false; guidance = '' } }
+        function Ensure-AppPxeBootImageLibraryShare { $true }
+        function Get-AppPxeBootStatus {
+            param([switch]$SkipCatalogSync, [switch]$SkipLayoutProbe, [switch]$SkipHeavyChecks, $Layout)
+            @{ httpRunning = $true; tftpRunning = $true }
+        }
+        $tree = Join-Path $scratch 'pve-tree'
+        $null = New-Item -ItemType Directory -Path (Join-Path $tree 'boot')
+        foreach ($f in 'linux26', 'initrd.img') { Set-Content -LiteralPath (Join-Path $tree "boot/$f") -Value 'x' }
+        $paths = Get-AppPxeBootLayoutPaths
+        $null = New-Item -ItemType Directory -Path $paths.isoDir -Force
+        $iso = Join-Path $paths.isoDir 'proxmox-ve_9.3-1.iso'
+        & hdiutil makehybrid -quiet -iso -joliet -o $iso $tree
+        $menu = Join-Path $paths.tftpRoot 'boot.ipxe'
+        function Test-MenuHasIso { (Test-Path -LiteralPath $menu) -and (Get-Content -LiteralPath $menu -Raw).Contains('Proxmox VE 9.3-1') }
+        try {
+            $null = Start-AppPxeBootServices -TftpOnly
+            Check 'TFTP-only start: menu lists the Linux ISO' (Test-MenuHasIso)
+
+            # Another process mounted it: the ISO is attached, the map here is empty.
+            $script:AppPxeBootState.IsoMounts = @{}
+            Write-AppPxeBootMenuFiles
+            Check 'menu rewrite after a background start keeps the ISO' (Test-MenuHasIso)
+
+            Set-Content -LiteralPath $menu -Value 'untouched'
+            $null = Start-AppPxeBootServices -HttpOnly -Minimal
+            Check 'minimal start leaves the menu alone' ((Get-Content -LiteralPath $menu -Raw).Trim() -eq 'untouched')
+        } finally {
+            $detached = Disconnect-AppPxeBootAttachedIso -IsoPath $iso
+        }
+        Check 'test ISO detached' $detached
+        $script:AppPxeBootState.IsoMounts = @{}
+        Write-AppPxeBootMenuFiles
+        Check 'stopped Netboot: a menu rewrite mounts nothing' ($script:AppPxeBootState.IsoMounts.Count -eq 0 -and @(Get-AppPxeBootAttachedIsoEntities -IsoPath $iso).Count -eq 0)
+    }
 
     # 4. The root script, with every system command stubbed.
     if ($IsMacOS) {

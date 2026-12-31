@@ -2676,6 +2676,7 @@ function Write-AppPxeBootMenuFiles {
             $null = New-Item -Path $dir -ItemType Directory -Force
         }
     }
+    Restore-AppPxeBootIsoMountMap
     $cfg = Read-AppPxeBootConfig
     # The empty cloud-config an Interactive Ubuntu entry hands cloud-init (see the casper
     # layout row): without it cloud-init fetches the ISO named by url= as its config.
@@ -8665,15 +8666,16 @@ function Start-AppPxeBootServices {
     # Mount ISOs before the menu and before HTTP: the menu's Linux entries come from the
     # mount map, and Start-AppPxeBootHttpServer's Caddyfile picks up the per-mount
     # /iso-wim/<token> and /iso-mount/<token> routes that serve them in place (no extraction).
-    if ($startHttp -and -not $Minimal) {
+    # A TFTP-only start needs them too: it writes the same menu, and without the mount map
+    # it replaced a good menu with "No boot WIM or Linux ISO" (field, 2026-12-31).
+    if (-not $Minimal) {
         try {
             Mount-AppPxeBootInstallWimIsos | Out-Null
         } catch {
             Write-SidecarLog "PXE boot: ISO mount-serve error - $($_.Exception.Message)"
         }
+        Write-AppPxeBootMenuFiles
     }
-
-    Write-AppPxeBootMenuFiles
 
     if ($startHttp) {
         try {
@@ -10028,6 +10030,29 @@ function Clear-AppPxeBootStaleIsoMountDirs {
         } catch {
             Write-SidecarLog "PXE boot: could not clean stale .mounts entry '$($dir.Name)' - $($_.Exception.Message)"
         }
+    }
+}
+
+function Restore-AppPxeBootIsoMountMap {
+    <#
+    .SYNOPSIS
+        Learn about library ISOs that another process mounted.
+    .NOTES
+        The mount map is per process, but a background start mounts the ISOs in a child
+        that then exits. The next menu rewrite here (WIM import, default WIM, branding)
+        would see no ISOs and drop every Linux entry. Only acts when the map is empty and
+        a library ISO is mounted in the share, so a stopped Netboot mounts nothing.
+    #>
+    if ($script:AppPxeBootState.IsoMounts.Count -gt 0) { return }
+    $paths = Get-AppPxeBootLayoutPaths
+    if (-not (Test-Path -LiteralPath $paths.isoDir) -or -not (Test-Path -LiteralPath $paths.isoMountDir)) { return }
+    foreach ($iso in @(Get-ChildItem -LiteralPath $paths.isoDir -Filter '*.iso' -File -ErrorAction SilentlyContinue)) {
+        $dir = Join-Path $paths.isoMountDir (Get-AppPxeBootIsoMountToken -IsoFileName $iso.Name)
+        if (@(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue | Select-Object -First 1).Count -eq 0) { continue }
+        try { Mount-AppPxeBootInstallWimIsos | Out-Null } catch {
+            Write-SidecarLog "PXE boot: could not read back the mounted ISOs - $($_.Exception.Message)"
+        }
+        return
     }
 }
 
